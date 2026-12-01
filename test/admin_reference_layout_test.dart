@@ -124,18 +124,21 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await tester.scrollUntilVisible(
-            find.text('No releases published yet.'),
-            240,
-            scrollable: find.byType(Scrollable).first,
-          );
+          await tester.tap(find.byKey(const Key('release_nav_history')));
           await tester.pumpAndSettle();
           expect(find.text('No releases published yet.'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('release_nav_publish')));
+          await tester.pumpAndSettle();
           if (canEdit) {
             await tester.scrollUntilVisible(
               find.text('Publish update'),
-              -240,
-              scrollable: find.byType(Scrollable).first,
+              240,
+              scrollable: find
+                  .descendant(
+                    of: find.byType(ListView).last,
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
             );
             await tester.pumpAndSettle();
           }

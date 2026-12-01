@@ -60,16 +60,7 @@ void main() {
         MaterialApp(home: AdminAppReleasesPage(client: client, canEdit: true)),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Published releases'),
-        300,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView).first,
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      await tester.tap(find.byKey(const Key('release_nav_history')));
       await tester.pumpAndSettle();
       expect(find.text('1.1.1 · build 17'), findsOneWidget);
       expect(find.text('Publish to all users'), findsOneWidget);
@@ -83,22 +74,58 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Published releases'),
-        300,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView).first,
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      await tester.tap(find.byKey(const Key('release_nav_history')));
       await tester.pumpAndSettle();
       expect(find.text('Publish to all users'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       client.dispose();
     },
   );
+
+  testWidgets('release sections are separate and preserve a publish draft', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = SupabaseClient(
+      'https://example.test',
+      'test',
+      authOptions: const AuthClientOptions(autoRefreshToken: false),
+      httpClient: MockClient(
+        (request) async => http.Response(
+          '[]',
+          200,
+          request: request,
+          headers: {'content-type': 'application/json'},
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: AdminAppReleasesPage(client: client, canEdit: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Referral app download link'), findsOneWidget);
+    expect(find.text('Upload new release'), findsNothing);
+    await tester.tap(find.byKey(const Key('release_nav_publish')));
+    await tester.pumpAndSettle();
+    expect(find.text('Referral app download link'), findsNothing);
+    expect(find.text('Upload new release'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'APK version code (build number)'),
+      '42',
+    );
+    await tester.tap(find.byKey(const Key('release_nav_history')));
+    await tester.pumpAndSettle();
+    expect(find.text('Published releases'), findsOneWidget);
+    expect(find.text('Upload new release'), findsNothing);
+    await tester.tap(find.byKey(const Key('release_nav_publish')));
+    await tester.pumpAndSettle();
+    expect(find.text('42'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    client.dispose();
+  });
 
   testWidgets('promoting a release requires confirmation', (tester) async {
     var calls = 0;
