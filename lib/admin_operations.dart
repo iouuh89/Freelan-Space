@@ -4,6 +4,7 @@ import 'admin_wallets.dart';
 import 'dart:async';
 
 import 'admin_design.dart';
+import 'admin_auth_design.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -29,25 +30,40 @@ Future<bool> verifyAdminMfa(BuildContext context, SupabaseClient client) async {
       final code = await showDialog<String>(
         context: context,
         barrierDismissible: false,
-        builder: (c) => AlertDialog(
-          title: const Text('Set up administrator MFA'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Add this setup key to your authenticator. Keep recovery access to your Supabase project.',
+        builder: (c) => AdminAuthDialog(
+          icon: Icons.phonelink_lock_rounded,
+          eyebrow: 'Administrator security',
+          title: 'Set up administrator MFA',
+          description: 'Add this setup key to your authenticator. Keep recovery access to your Supabase project.',
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xfff4f1fc),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                SelectableText(enrollment.totp!.secret),
-                TextFormField(
-                  onChanged: (value) => input = value,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Authenticator code',
+                child: SelectableText(
+                  enrollment.totp!.secret,
+                  style: const TextStyle(
+                    color: authInk,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1,
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                onChanged: (value) => input = value,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                decoration: adminAuthField(
+                  'Authenticator code',
+                  Icons.pin_outlined,
+                ),
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -89,14 +105,22 @@ Future<bool> verifyAdminMfa(BuildContext context, SupabaseClient client) async {
   final code = await showDialog<String>(
     context: context,
     barrierDismissible: false,
-    builder: (c) => AlertDialog(
-      title: Text(op(c, 'Verify administrator', 'Admin verification')),
+    builder: (c) => AdminAuthDialog(
+      icon: Icons.shield_outlined,
+      eyebrow: op(c, 'Administrator security', 'Admin security'),
+      title: op(c, 'Verify administrator', 'Admin verification'),
+      description: op(
+        c,
+        'Enter the code from your authenticator to continue.',
+        'തുടരാൻ authenticator code നൽകുക.',
+      ),
       content: TextFormField(
         onChanged: (value) => draft = value,
         keyboardType: TextInputType.number,
         obscureText: true,
-        decoration: InputDecoration(
-          labelText: op(c, 'Authenticator code', 'Authenticator code'),
+        decoration: adminAuthField(
+          op(c, 'Authenticator code', 'Authenticator code'),
+          Icons.pin_outlined,
         ),
       ),
       actions: [

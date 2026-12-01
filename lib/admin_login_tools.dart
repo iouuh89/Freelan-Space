@@ -1,10 +1,13 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'password_policy.dart';
 import 'auth_captcha.dart';
+import 'admin_auth_design.dart';
 
 // Recovery verifies the email OTP in an isolated, in-memory client.
 const adminRecoveryAuthOptions = AuthClientOptions(
@@ -15,7 +18,7 @@ const adminRecoveryAuthOptions = AuthClientOptions(
 /// One saved login per project, encrypted by the operating system's secure store.
 class AdminSavedLogin {
   AdminSavedLogin(this.project, {FlutterSecureStorage? storage})
-      : storage = storage ?? const FlutterSecureStorage();
+    : storage = storage ?? const FlutterSecureStorage();
   final String project;
   final FlutterSecureStorage storage;
   String get key => 'admin-login-${Uri.parse(project).host}';
@@ -23,15 +26,26 @@ class AdminSavedLogin {
     final raw = await storage.read(key: key);
     if (raw == null) return null;
     final data = jsonDecode(raw) as Map<String, dynamic>;
-    return {'email': data['email'] as String, 'password': data['password'] as String};
+    return {
+      'email': data['email'] as String,
+      'password': data['password'] as String,
+    };
   }
+
   Future<void> save(String email, String password) => storage.write(
-    key: key, value: jsonEncode({'email': email, 'password': password}));
+    key: key,
+    value: jsonEncode({'email': email, 'password': password}),
+  );
   Future<void> forget() => storage.delete(key: key);
 }
 
 class AdminPasswordRecovery extends StatefulWidget {
-  const AdminPasswordRecovery({super.key, required this.createClient, required this.savedLogin, this.captchaProvider});
+  const AdminPasswordRecovery({
+    super.key,
+    required this.createClient,
+    required this.savedLogin,
+    this.captchaProvider,
+  });
   final SupabaseClient Function() createClient;
   final AdminSavedLogin savedLogin;
   final AuthCaptchaProvider? captchaProvider;
@@ -41,42 +55,70 @@ class AdminPasswordRecovery extends StatefulWidget {
 
 class _AdminPasswordRecoveryState extends State<AdminPasswordRecovery> {
   late final SupabaseClient client = widget.createClient();
-  final email = TextEditingController(), code = TextEditingController(),
-      password = TextEditingController(), confirm = TextEditingController();
+  final email = TextEditingController(),
+      code = TextEditingController(),
+      password = TextEditingController(),
+      confirm = TextEditingController();
   int step = 0;
   bool busy = false;
+  bool passwordVisible = false;
   String? error;
   DateTime? sentAt;
   @override
   void dispose() {
-    email.dispose(); code.dispose(); password.dispose(); confirm.dispose();
-    client.auth.signOut().catchError((Object _) {}).whenComplete(client.dispose);
+    email.dispose();
+    code.dispose();
+    password.dispose();
+    confirm.dispose();
+    client.auth
+        .signOut()
+        .catchError((Object _) {})
+        .whenComplete(client.dispose);
     super.dispose();
   }
+
   Future<void> submit() async {
     if (busy) return;
-    if (step == 0 && !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email.text.trim())) {
-      setState(() => error = 'Enter a valid email address.'); return;
+    if (step == 0 &&
+        !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email.text.trim())) {
+      setState(() => error = 'Enter a valid email address.');
+      return;
     }
     if (step == 1 && !RegExp(r'^\d{6}$').hasMatch(code.text.trim())) {
-      setState(() => error = 'Enter the six-digit code.'); return;
+      setState(() => error = 'Enter the six-digit code.');
+      return;
     }
     if (step == 2 && !meetsPasswordPolicy(password.text)) {
-      setState(() => error = passwordRequirementsEnglish); return;
+      setState(() => error = passwordRequirementsEnglish);
+      return;
     }
     if (step == 2 && password.text != confirm.text) {
-      setState(() => error = 'Passwords must match.'); return;
+      setState(() => error = 'Passwords must match.');
+      return;
     }
-    setState(() { busy = true; error = null; });
+    setState(() {
+      busy = true;
+      error = null;
+    });
     try {
       if (step == 0) {
-        final captchaToken = await (widget.captchaProvider ?? requestAuthCaptcha)(context);
+        final captchaToken =
+            await (widget.captchaProvider ?? requestAuthCaptcha)(context);
         if (!mounted) return;
-        await client.auth.resetPasswordForEmail(email.text.trim(), captchaToken: captchaToken);
+        await client.auth.resetPasswordForEmail(
+          email.text.trim(),
+          captchaToken: captchaToken,
+        );
         sentAt = DateTime.now();
       } else if (step == 1) {
-        final result = await client.auth.verifyOTP(email: email.text.trim(), token: code.text.trim(), type: OtpType.recovery);
-        if (result.session == null || result.user?.email?.toLowerCase() != email.text.trim().toLowerCase()) {
+        final result = await client.auth.verifyOTP(
+          email: email.text.trim(),
+          token: code.text.trim(),
+          type: OtpType.recovery,
+        );
+        if (result.session == null ||
+            result.user?.email?.toLowerCase() !=
+                email.text.trim().toLowerCase()) {
           throw const AuthException('Recovery verification failed.');
         }
       } else {
@@ -90,36 +132,152 @@ class _AdminPasswordRecoveryState extends State<AdminPasswordRecovery> {
     } on CaptchaCancelled {
       // No recovery request was submitted.
     } catch (_) {
-      if (mounted) setState(() => error = 'Unable to continue. Check your details or code and try again.');
-    } finally { if (mounted) setState(() => busy = false); }
+      if (mounted) {
+        setState(
+          () => error =
+              'Unable to continue. Check your details or code and try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Reset administrator password'),
-    content: SizedBox(width: 380, child: Column(mainAxisSize: MainAxisSize.min, children: [
-      if (step == 0) TextField(controller: email, enabled: !busy, keyboardType: TextInputType.emailAddress,
-        decoration: const InputDecoration(labelText: 'Email')),
-      if (step == 1) ...[
-        Text('Enter the code sent to ${email.text.trim()}.'),
-        TextField(controller: code, enabled: !busy, keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
-          decoration: const InputDecoration(labelText: 'Email OTP')),
-        TextButton(onPressed: busy ? null : () async {
-          if (sentAt != null && DateTime.now().difference(sentAt!).inSeconds < 60) {
-            setState(() => error = 'Wait 60 seconds before requesting another code.'); return;
-          }
-          setState(() => step = 0);
-        }, child: const Text('Request another code')),
+  Widget build(BuildContext context) => AdminAuthDialog(
+    icon: step == 0
+        ? Icons.lock_reset_rounded
+        : step == 1
+        ? Icons.mark_email_read_outlined
+        : Icons.key_rounded,
+    eyebrow: 'Account recovery',
+    title: 'Reset administrator password',
+    description: step == 0
+        ? 'Enter your administrator email and we’ll send you a verification code.'
+        : step == 1
+        ? 'Enter the code sent to ${email.text.trim()}.'
+        : passwordRequirementsEnglish,
+    step: step,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (step == 0)
+          TextField(
+            controller: email,
+            enabled: !busy,
+            keyboardType: TextInputType.emailAddress,
+            decoration: adminAuthField('Email', Icons.mail_outline_rounded),
+          ),
+        if (step == 1) ...[
+          TextField(
+            controller: code,
+            enabled: !busy,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(6),
+            ],
+            decoration: adminAuthField('Email OTP', Icons.pin_outlined),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (sentAt != null &&
+                          DateTime.now().difference(sentAt!).inSeconds < 60) {
+                        setState(
+                          () => error =
+                              'Wait 60 seconds before requesting another code.',
+                        );
+                        return;
+                      }
+                      setState(() => step = 0);
+                    },
+              child: const Text('Request another code'),
+            ),
+          ),
+        ],
+        if (step == 2) ...[
+          TextField(
+            controller: password,
+            enabled: !busy,
+            obscureText: !passwordVisible,
+            decoration: adminAuthField(
+              'New password',
+              Icons.lock_outline_rounded,
+              suffix: IconButton(
+                tooltip: passwordVisible ? 'Hide password' : 'Show password',
+                onPressed: busy
+                    ? null
+                    : () => setState(() => passwordVisible = !passwordVisible),
+                icon: Icon(
+                  passwordVisible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: confirm,
+            enabled: !busy,
+            obscureText: !passwordVisible,
+            decoration: adminAuthField(
+              'Confirm password',
+              Icons.lock_outline_rounded,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => setState(() {
+                      final generated = generateStrongPassword();
+                      password.text = generated;
+                      confirm.text = generated;
+                      passwordVisible = true;
+                      error = null;
+                    }),
+              icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+              label: const Text('Generate strong password'),
+            ),
+          ),
+        ],
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        if (busy)
+          const Padding(
+            padding: EdgeInsets.only(top: 12),
+            child: LinearProgressIndicator(),
+          ),
       ],
-      if (step == 2) ...[
-        const Text(passwordRequirementsEnglish),
-        TextField(controller: password, enabled: !busy, obscureText: true, decoration: const InputDecoration(labelText: 'New password')),
-        TextField(controller: confirm, enabled: !busy, obscureText: true, decoration: const InputDecoration(labelText: 'Confirm password')),
-      ],
-      if (error != null) Text(error!),
-      if (busy) const LinearProgressIndicator(),
-    ])),
-    actions: [TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: busy ? null : submit, child: Text(step == 0 ? 'Send OTP' : step == 1 ? 'Verify OTP' : 'Save password'))],
+    ),
+    actions: [
+      TextButton(
+        onPressed: busy ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: busy ? null : submit,
+        child: Text(
+          step == 0
+              ? 'Send OTP'
+              : step == 1
+              ? 'Verify OTP'
+              : 'Save password',
+        ),
+      ),
+    ],
   );
 }
