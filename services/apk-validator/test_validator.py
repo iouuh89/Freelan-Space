@@ -26,6 +26,26 @@ class ValidatorTests(unittest.TestCase):
             env = {'REQUEST_METHOD':'POST','PATH_INFO':'/verify','HTTP_AUTHORIZATION':'Bearer '+'x'*40,'CONTENT_LENGTH':'2','wsgi.input':io.BytesIO(b'{}')}
             self.assertTrue(call(env)[0].startswith('422'))
 
+    def test_check_codes_are_specific_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            apk = Path(folder) / 'test.apk'
+            apk.write_bytes(b'synthetic')
+            data = {'sha256': hashlib.sha256(apk.read_bytes()).hexdigest(), 'size': apk.stat().st_size, 'versionCode': 5, 'versionName': '1.0'}
+            signer = 'a' * 64
+            signer_result = subprocess.CompletedProcess([], 0, stdout='Signer #1 certificate SHA-256 digest: ' + signer + '\n')
+            package_result = subprocess.CompletedProcess([], 0, stdout="package: name='space.freelan.app' versionCode='5' versionName='1.0'\n")
+            def failure(expected, metadata, results, fingerprint=signer):
+                with patch.object(v.subprocess, 'run', side_effect=results):
+                    with self.assertRaises(v.VerificationError) as err:
+                        v.inspect_apk(str(apk), metadata, fingerprint, 'apksigner', 'aapt')
+                    self.assertEqual(err.exception.check, expected)
+            failure('hash', {**data, 'sha256': 'b' * 64}, [])
+            failure('signature', data, [signer_result], 'b' * 64)
+            failure('package', data, [signer_result, subprocess.CompletedProcess([], 0, stdout="package: name='wrong' versionCode='5' versionName='1.0'\n")])
+            failure('version', {**data, 'versionCode': 6}, [signer_result, package_result])
+            with patch.object(v.subprocess, 'run', side_effect=[signer_result, package_result]):
+                self.assertEqual(v.inspect_apk(str(apk), data, signer, 'apksigner', 'aapt')['versionCode'], 5)
+
     def test_real_signed_apk_and_reject_wrong_signer_version_or_executable(self):
         apk = os.environ['TEST_APK']; signer_tool = os.environ['APKSIGNER']; aapt = os.environ['AAPT']
         output = subprocess.check_output([signer_tool,'verify','--print-certs',apk],text=True)

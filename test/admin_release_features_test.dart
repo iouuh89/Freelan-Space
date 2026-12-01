@@ -24,7 +24,7 @@ void main() {
         'test',
         authOptions: const AuthClientOptions(autoRefreshToken: false),
         httpClient: MockClient((request) async {
-          final rows = request.url.path.endsWith('/admin_app_release_history')
+          final rows = request.url.path.endsWith('/admin_release_history_search')
               ? [
                   {
                     'id': 'r1',

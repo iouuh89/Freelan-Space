@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'admin_release_audience.dart';
 import 'admin_release_activity.dart';
+import 'admin_release_console.dart';
 import 'admin_notifications.dart';
 
 import 'package:crypto/crypto.dart';
@@ -17,7 +18,7 @@ import 'app_updates.dart';
 import 'admin_referral_download.dart';
 import 'referral_download.dart';
 
-enum _ReleasePage { referral, publish, history }
+enum _ReleasePage { referral, publish, history, dashboard, audit }
 
 class AdminAppReleasesPage extends StatefulWidget {
   const AdminAppReleasesPage({
@@ -40,7 +41,16 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
   bool busy = false;
   _ReleasePage page = _ReleasePage.referral;
   int referralRevision = 0;
-  String? error;
+  String? error, stagedKey, stagedHash, verifiedName;
+  int? stagedSize, verifiedCode;
+  double? uploadProgress;
+  String stage = 'Ready to verify';
+  String? failedCheck;
+  final search = TextEditingController();
+  String audienceFilter = 'all';
+  DateTime? fromDate, toDate;
+  int historyOffset = 0;
+  late Future<List<Map<String, dynamic>>> dashboard, audit;
   late Future<List<Map<String, dynamic>>> releases;
   @override
   void initState() {
@@ -50,7 +60,22 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
 
   void load() {
     releases = widget.client
-        .rpc('admin_app_release_history')
+        .rpc(
+          'admin_release_history_search',
+          params: {
+            'p_query': search.text.trim(),
+            'p_audience': audienceFilter,
+            'p_from': fromDate?.toIso8601String().substring(0, 10),
+            'p_to': toDate?.toIso8601String().substring(0, 10),
+            'p_offset': historyOffset,
+          },
+        )
+        .then((rows) => List<Map<String, dynamic>>.from(rows as List));
+    dashboard = widget.client
+        .rpc('admin_release_dashboard')
+        .then((rows) => List<Map<String, dynamic>>.from(rows as List));
+    audit = widget.client
+        .rpc('admin_release_audit')
         .then((rows) => List<Map<String, dynamic>>.from(rows as List));
   }
 
@@ -59,6 +84,7 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
     code.dispose();
     name.dispose();
     notes.dispose();
+    search.dispose();
     super.dispose();
   }
 
@@ -70,6 +96,15 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
         ],
       );
       if (file == null) return;
+      if (!mounted) return;
+      setState(() {
+        apk = null;
+        stagedKey = null;
+        failedCheck = null;
+        stage = 'Ready to verify';
+        uploadProgress = null;
+        error = null;
+      });
       if (await file.length() > maxApkBytes) {
         if (mounted) setState(() => error = 'APK must be at most 200 MiB.');
         return;
@@ -77,6 +112,9 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
       if (mounted) {
         setState(() {
           apk = file;
+          stagedKey = null;
+          stage = 'Ready to verify';
+          uploadProgress = null;
           error = null;
         });
       }
@@ -89,33 +127,167 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
     }
   }
 
-  Future<void> publish() async {
+  bool validBuild() {
     final version = int.tryParse(code.text.trim());
-    final versionName = name.text.trim();
-    final releaseNotes = notes.text.trim();
     if (version == null ||
         version < 1 ||
         version > 2100000000 ||
-        versionName.isEmpty ||
-        versionName.length > 60 ||
-        releaseNotes.length > 4000 ||
+        name.text.trim().isEmpty ||
+        name.text.trim().length > 60 ||
+        notes.text.trim().length > 4000 ||
         apk == null) {
       setState(
         () => error = 'Choose a signed APK and enter its version code, version name and release notes.',
       );
-      return;
+      return false;
     }
     if (recipient != null && recipient!['id'] == null) {
       setState(() => error = 'Select a release recipient.');
+      return false;
+    }
+    return true;
+  }
+
+  bool get verified =>
+      stagedKey != null &&
+      verifiedCode == int.tryParse(code.text.trim()) &&
+      verifiedName == name.text.trim();
+
+  Future<void> verifyApk() async {
+    if (!validBuild()) return;
+    setState(() {
+      busy = true;
+      error = null;
+      stagedKey = null;
+      failedCheck = null;
+      stage = 'Preparing secure upload';
+      uploadProgress = null;
+    });
+    try {
+      if (!await verifyAdminMfa(context, widget.client)) {
+        if (mounted) setState(() => stage = 'Ready to verify');
+        return;
+      }
+      final file = apk!;
+      final version = int.parse(code.text.trim());
+      final versionName = name.text.trim();
+      final bytes = await file.readAsBytes();
+      if (bytes.length < 4 ||
+          bytes.length > maxApkBytes ||
+          bytes[0] != 0x50 ||
+          bytes[1] != 0x4b) {
+        throw const FormatException('Invalid APK');
+      }
+      final hash = sha256.convert(bytes).toString();
+      final prepared = await widget.client.functions.invoke(
+        'app-release-upload',
+        body: {'action': 'prepare', 'size': bytes.length},
+      );
+      final upload = prepared.data as Map<String, dynamic>;
+      final uri = Uri.parse(upload['url'] as String);
+      if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
+        throw const FormatException('Invalid upload URL');
+      }
+      final http = HttpClient();
+      try {
+        final request = await http.putUrl(uri);
+        request.followRedirects = false;
+        request.contentLength = bytes.length;
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/vnd.android.package-archive',
+        );
+        request.headers.set(HttpHeaders.ifNoneMatchHeader, '*');
+        if (mounted) {
+          setState(() {
+            stage = 'Sending APK';
+            uploadProgress = 0;
+          });
+        }
+        const chunkSize = 256 * 1024;
+        for (var offset = 0; offset < bytes.length; offset += chunkSize) {
+          final end = (offset + chunkSize).clamp(0, bytes.length);
+          request.add(bytes.sublist(offset, end));
+          await request.flush();
+          if (mounted) setState(() => uploadProgress = end / bytes.length);
+        }
+        final response = await request.close();
+        await response.drain<void>();
+        if (response.statusCode != 200) {
+          throw const FormatException('Upload failed');
+        }
+      } finally {
+        http.close(force: true);
+      }
+      if (mounted) {
+        setState(() {
+          stage = 'Verifying signature, package, version and hash';
+          uploadProgress = null;
+        });
+      }
+      final verification = await widget.client.functions.invoke(
+        'app-release-upload',
+        body: {
+          'action': 'verify',
+          'key': upload['key'],
+          'size': bytes.length,
+          'sha256': hash,
+          'versionCode': version,
+          'versionName': versionName,
+          'notes': notes.text.trim(),
+        },
+      );
+      final result = verification.data as Map<String, dynamic>;
+      if (result['verified'] != true) {
+        if (mounted) {
+          setState(() {
+            failedCheck = result['failedCheck'] as String?;
+            stage = 'Verification failed';
+            error =
+                'The ${failedCheck ?? 'APK'} check failed. Correct the APK or build details and verify again.';
+          });
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          stagedKey = upload['key'] as String;
+          stagedHash = hash;
+          stagedSize = bytes.length;
+          verifiedCode = version;
+          verifiedName = versionName;
+          stage = 'Verification passed';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          stage = 'Verification not confirmed';
+          uploadProgress = null;
+          error = 'Upload or verification failed. Check the APK, build details, validator configuration and connection, then verify again.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> publish() async {
+    if (!validBuild()) return;
+    if (!verified) {
+      setState(
+        () => error = 'Verify the APK and build details before publishing.',
+      );
       return;
     }
-    final file = apk!;
+    final version = verifiedCode!;
+    final versionName = verifiedName!;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Publish app update?'),
         content: Text(
-          'Version $versionName (build $version) will be offered to ${recipient == null ? 'all active users' : recipient!['email']}. Use the same signing key as the installed app.',
+          'Version $versionName (build $version) will be offered to ${recipient == null ? 'all active users' : recipient!['email']}. The APK will be verified again before publication.',
         ),
         actions: [
           TextButton(
@@ -133,73 +305,44 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
     setState(() {
       busy = true;
       error = null;
+      stage = 'Rechecking and publishing';
+      uploadProgress = null;
     });
     try {
-      if (!await verifyAdminMfa(context, widget.client)) return;
-      final bytes = await file.readAsBytes();
-      if (bytes.length < 4 ||
-          bytes.length > maxApkBytes ||
-          bytes[0] != 0x50 ||
-          bytes[1] != 0x4b) {
-        throw const FormatException('Invalid APK');
-      }
-      final hash = sha256.convert(bytes).toString();
-      final prepare = await widget.client.functions.invoke(
-        'app-release-upload',
-        body: {'action': 'prepare', 'size': bytes.length},
-      );
-      final upload = prepare.data as Map<String, dynamic>;
-      final uri = Uri.parse(upload['url'] as String);
-      if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
-        throw const FormatException('Invalid upload URL');
-      }
-      final http = HttpClient();
-      try {
-        final request = await http.putUrl(uri);
-        request.followRedirects = false;
-        request.contentLength = bytes.length;
-        request.headers.set(
-          HttpHeaders.contentTypeHeader,
-          'application/vnd.android.package-archive',
-        );
-        request.headers.set(HttpHeaders.ifNoneMatchHeader, '*');
-        request.add(bytes);
-        final response = await request.close();
-        await response.drain<void>();
-        if (response.statusCode != 200) {
-          throw const FormatException('Upload failed');
-        }
-      } finally {
-        http.close(force: true);
+      if (!await verifyAdminMfa(context, widget.client)) {
+        if (mounted) setState(() => stage = 'Verification passed');
+        return;
       }
       await widget.client.functions.invoke(
         'app-release-upload',
         body: {
           'action': 'publish',
-          'key': upload['key'],
-          'size': bytes.length,
-          'sha256': hash,
+          'key': stagedKey,
+          'size': stagedSize,
+          'sha256': stagedHash,
           'versionCode': version,
           'versionName': versionName,
-          'notes': releaseNotes,
+          'notes': notes.text.trim(),
           'targetUser': recipient?['id'],
         },
       );
       if (mounted) {
         setState(() {
           apk = null;
+          stagedKey = null;
           code.clear();
           name.clear();
           notes.clear();
+          stage = 'Published';
           load();
           referralRevision++;
         });
       }
     } catch (_) {
-      // A response can be lost after publication committed; never delete its APK.
       if (mounted) {
         setState(() {
-          error = 'Unable to confirm publication. Refresh releases before retrying. Check increasing version code, editor access, R2 setup and connection.';
+          stage = 'Publication unconfirmed';
+          error = 'Unable to confirm publication. Refresh release history before retrying; the release may already be published.';
           load();
           referralRevision++;
         });
@@ -249,6 +392,7 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
       controller: code,
       enabled: !busy,
       keyboardType: TextInputType.number,
+      onChanged: (_) => setState(() {}),
       decoration: const InputDecoration(
         labelText: 'APK version code (build number)',
       ),
@@ -257,6 +401,7 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
       controller: name,
       enabled: !busy,
       maxLength: 60,
+      onChanged: (_) => setState(() {}),
       decoration: const InputDecoration(labelText: 'Version name'),
     );
     return Card(
@@ -325,12 +470,76 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
               label: Text(apk?.name ?? 'Choose signed APK'),
             ),
             const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: busy ? null : verifyApk,
+              icon: const Icon(Icons.verified_user_outlined),
+              label: const Text('Upload and verify APK'),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xfff5f1ff),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    verified ? 'Verification passed' : stage,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    verified
+                        ? 'Signature, package, version and SHA-256 verified by server.'
+                        : 'Server checks signature, package, version and SHA-256 before publication.',
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final check in [
+                        'signature',
+                        'package',
+                        'version',
+                        'hash',
+                      ])
+                        Chip(
+                          avatar: Icon(
+                            verified
+                                ? Icons.check_circle
+                                : failedCheck == check
+                                ? Icons.error_outline
+                                : Icons.schedule,
+                            size: 16,
+                          ),
+                          label: Text(
+                            '${check.toUpperCase()} · ${verified
+                                ? 'Passed'
+                                : failedCheck == check
+                                ? 'Failed'
+                                : 'Pending'}',
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (busy) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(value: uploadProgress),
+                    if (uploadProgress != null)
+                      Text('${(uploadProgress! * 100).round()}% sent'),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: busy ? null : publish,
               icon: const Icon(Icons.publish),
               label: Text(busy ? 'Uploading & publishing…' : 'Publish update'),
             ),
-            if (busy) const LinearProgressIndicator(),
           ],
         ),
       ),
@@ -481,6 +690,15 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
         );
       }
       if (!snapshot.hasData) return const LinearProgressIndicator();
+      if (snapshot.data!.isEmpty && historyOffset > 0) {
+        return TextButton(
+          onPressed: () => setState(() {
+            historyOffset = (historyOffset - 20).clamp(0, 100000);
+            load();
+          }),
+          child: const Text('No more releases · Previous page'),
+        );
+      }
       if (snapshot.data!.isEmpty) {
         return const Card(
           child: Padding(
@@ -569,6 +787,13 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
                         enabled: !busy,
                         onConfirm: () => promote(row['id'] as String),
                       ),
+                    if (widget.canEdit && row['target_user_id'] != null)
+                      AddReleaseRecipient(
+                        client: widget.client,
+                        releaseId: row['id'] as String,
+                        enabled: !busy,
+                        onAdded: () => setState(load),
+                      ),
                     const Divider(height: 28),
                     AdminReleaseActivity(
                       client: widget.client,
@@ -578,9 +803,145 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
                 ),
               ),
             ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              TextButton(
+                onPressed: historyOffset == 0
+                    ? null
+                    : () => setState(() {
+                        historyOffset -= 20;
+                        load();
+                      }),
+                child: const Text('Previous releases'),
+              ),
+              Text('Page ${historyOffset ~/ 20 + 1}'),
+              TextButton(
+                onPressed: snapshot.data!.length < 20
+                    ? null
+                    : () => setState(() {
+                        historyOffset += 20;
+                        load();
+                      }),
+                child: const Text('Next releases'),
+              ),
+            ],
+          ),
         ],
       );
     },
+  );
+
+  Widget historyFilters() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SizedBox(
+            width: 240,
+            child: TextField(
+              controller: search,
+              decoration: const InputDecoration(
+                labelText: 'Version or build',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onSubmitted: (_) => setState(() {
+                historyOffset = 0;
+                load();
+              }),
+            ),
+          ),
+          SizedBox(
+            width: 190,
+            child: DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: audienceFilter,
+              decoration: const InputDecoration(labelText: 'Audience'),
+              items: const [
+                DropdownMenuItem(value: 'all', child: Text('All audiences')),
+                DropdownMenuItem(value: 'global', child: Text('All users')),
+                DropdownMenuItem(
+                  value: 'targeted',
+                  child: Text('Selected users'),
+                ),
+              ],
+              onChanged: (v) => setState(() {
+                audienceFilter = v!;
+                historyOffset = 0;
+                load();
+              }),
+            ),
+          ),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.date_range),
+            label: Text(
+              fromDate == null
+                  ? 'From date'
+                  : fromDate!.toIso8601String().substring(0, 10),
+            ),
+            onPressed: () async {
+              final d = await showDatePicker(
+                context: context,
+                initialDate: fromDate ?? DateTime.now(),
+                firstDate: DateTime(2020),
+                lastDate: DateTime(2100),
+              );
+              if (d != null && mounted) {
+                setState(() {
+                  fromDate = d;
+                  historyOffset = 0;
+                  load();
+                });
+              }
+            },
+          ),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.date_range),
+            label: Text(
+              toDate == null
+                  ? 'To date'
+                  : toDate!.toIso8601String().substring(0, 10),
+            ),
+            onPressed: () async {
+              final d = await showDatePicker(
+                context: context,
+                initialDate: toDate ?? DateTime.now(),
+                firstDate: DateTime(2020),
+                lastDate: DateTime(2100),
+              );
+              if (d != null && mounted) {
+                setState(() {
+                  toDate = d;
+                  historyOffset = 0;
+                  load();
+                });
+              }
+            },
+          ),
+          FilledButton.tonal(
+            onPressed: () => setState(() {
+              historyOffset = 0;
+              load();
+            }),
+            child: const Text('Search'),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              search.clear();
+              fromDate = null;
+              toDate = null;
+              audienceFilter = 'all';
+              historyOffset = 0;
+              load();
+            }),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    ),
   );
 
   Widget pageContent(List<Widget> children) => ListView(
@@ -647,8 +1008,20 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
                       'Release history',
                       'Review published builds',
                     ),
+                    sectionNav(
+                      _ReleasePage.dashboard,
+                      Icons.insights_outlined,
+                      'Dashboard',
+                      'Release overview',
+                    ),
+                    sectionNav(
+                      _ReleasePage.audit,
+                      Icons.manage_search,
+                      'Audit log',
+                      'Release activity',
+                    ),
                   ];
-                  if (constraints.maxWidth < 680) {
+                  if (constraints.maxWidth < 1200) {
                     return SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
@@ -691,6 +1064,8 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
                   key: ValueKey(referralRevision),
                   gateway: ReferralDownloadGateway(widget.client),
                   canEdit: widget.canEdit,
+                  lastChanged: audit,
+                  onChanged: () => setState(load),
                 ),
               ]),
               pageContent([
@@ -744,7 +1119,30 @@ class _AdminAppReleasesPageState extends State<AdminAppReleasesPage> {
                       ),
                     ),
                   ),
+                historyFilters(),
+                const SizedBox(height: 12),
                 history(),
+              ]),
+              pageContent([
+                pageIntro(
+                  eyebrow: '04 / OVERVIEW',
+                  title: 'Release dashboard',
+                  description: 'Track the latest published build and its reported adoption.',
+                  icon: Icons.insights_outlined,
+                ),
+                const SizedBox(height: 20),
+                ReleaseDashboard(future: dashboard),
+              ]),
+              pageContent([
+                pageIntro(
+                  eyebrow: '05 / AUDIT',
+                  title: 'Release activity',
+                  description:
+                      'Review publication, rollout and referral link changes.',
+                  icon: Icons.manage_search,
+                ),
+                const SizedBox(height: 20),
+                ReleaseAudit(future: audit),
               ]),
             ],
           ),

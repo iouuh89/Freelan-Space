@@ -1,4 +1,4 @@
-import { failureLog, runStage } from './diagnostics.mjs';
+import { failureLog, runStage, VerificationFailure } from './diagnostics.mjs';
 
 const MAX_SIZE = 209715200;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -27,7 +27,7 @@ async function smallBody(req) {
 }
 
 // All privileged operations are injected so authorization and failure paths can be tested.
-export function createHandler({authorize, signUpload, copyUpload, publish, publicBase, randomUUID = () => crypto.randomUUID(), logFailure = message => console.error(message)}) {
+export function createHandler({authorize, signUpload, verifyUpload, copyUpload, publish, publicBase, randomUUID = () => crypto.randomUUID(), logFailure = message => console.error(message)}) {
   return async request => {
     if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers: cors});
     if (request.method !== 'POST') return json(405, {error: 'method_not_allowed'});
@@ -35,7 +35,7 @@ export function createHandler({authorize, signUpload, copyUpload, publish, publi
     if (!/^Bearer\s+\S+$/i.test(authorization)) return json(401, {error: 'unauthorized'});
     let data;
     try { data = await smallBody(request); } catch { return json(400, {error: 'invalid_request'}); }
-    if (!data || typeof data !== 'object' || !['prepare', 'publish'].includes(data.action) || !Number.isSafeInteger(data.size) || data.size < 4 || data.size > MAX_SIZE) return json(400, {error: 'invalid_request'});
+    if (!data || typeof data !== 'object' || !['prepare', 'verify', 'publish'].includes(data.action) || !Number.isSafeInteger(data.size) || data.size < 4 || data.size > MAX_SIZE) return json(400, {error: 'invalid_request'});
     try {
       const userId = await runStage('authorize', () => authorize(authorization));
       if (!userId || !uuid.test(userId)) return json(403, {error: 'access_denied'});
@@ -48,6 +48,11 @@ export function createHandler({authorize, signUpload, copyUpload, publish, publi
       const file = typeof data.key === 'string' && data.key.startsWith(prefix) ? data.key.slice(prefix.length) : '';
       if (!file.endsWith('.apk') || !uuid.test(file.slice(0, -4)) || !Number.isSafeInteger(data.versionCode) || data.versionCode < 1 || data.versionCode > 2100000000 || typeof data.versionName !== 'string' || data.versionName.trim().length < 1 || data.versionName.length > 60 || typeof data.notes !== 'string' || data.notes.length > 4000 || typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) return json(400, {error: 'invalid_request'});
       if (data.targetUser != null && (typeof data.targetUser !== 'string' || !uuid.test(data.targetUser))) return json(400, {error: 'invalid_request'});
+      if (data.action === 'verify') {
+        await runStage('verify_upload', () => verifyUpload(data.key, data.size, {sha256: data.sha256, versionCode: data.versionCode, versionName: data.versionName.trim()}));
+        if (await runStage('reauthorize', () => authorize(authorization)) !== userId) return json(403, {error: 'access_denied'});
+        return json(200, {verified: true});
+      }
       const base = await runStage('public_base', () => {
         const url = new URL(publicBase);
         if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('invalid public base');
@@ -66,8 +71,9 @@ export function createHandler({authorize, signUpload, copyUpload, publish, publi
       return json(200, {published: true});
     } catch (error) {
       try { logFailure(failureLog(error)); } catch { /* Logging must not change the response. */ }
+      if (data.action === 'verify' && error instanceof VerificationFailure && error.check) return json(200, {verified: false, failedCheck: error.check});
       // Publication may have committed even if the response was lost.
-      return json(503, {error: 'publication_unconfirmed'});
+      return json(503, {error: data.action === 'verify' ? 'verification_failed' : 'publication_unconfirmed'});
     }
   };
 }

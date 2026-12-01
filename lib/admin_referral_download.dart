@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'admin_operations.dart';
 import 'referral_download.dart';
@@ -9,10 +11,14 @@ class AdminReferralDownloadCard extends StatefulWidget {
     required this.gateway,
     required this.canEdit,
     this.verifyChange,
+    this.lastChanged,
+    this.onChanged,
   });
   final ReferralDownloadGateway gateway;
   final bool canEdit;
   final Future<bool> Function()? verifyChange;
+  final Future<List<Map<String, dynamic>>>? lastChanged;
+  final VoidCallback? onChanged;
 
   @override
   State<AdminReferralDownloadCard> createState() =>
@@ -76,6 +82,7 @@ class _AdminReferralDownloadCardState extends State<AdminReferralDownloadCard> {
       setState(() {
         saved = url;
         controller.text = url ?? '';
+        widget.onChanged?.call();
         message = url == null
             ? 'Download link deleted.'
             : 'Download link saved.';
@@ -141,6 +148,60 @@ class _AdminReferralDownloadCardState extends State<AdminReferralDownloadCard> {
             ),
           ] else
             SelectableText(saved ?? 'No download link added.'),
+          if (saved != null)
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: saved!));
+                    if (mounted) {
+                      setState(() => message = 'Download link copied.');
+                    }
+                  },
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Copy link'),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    try {
+                      final opened = await launchUrl(
+                        Uri.parse(saved!),
+                        mode: LaunchMode.externalApplication,
+                      );
+                      if (!opened && mounted) {
+                        setState(() => message = 'Unable to open the link.');
+                      }
+                    } catch (_) {
+                      if (mounted) {
+                        setState(() => message = 'Unable to open the link.');
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Open link'),
+                ),
+              ],
+            ),
+          if (widget.lastChanged != null)
+            FutureBuilder<List<Map<String, dynamic>>>(
+              future: widget.lastChanged,
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) return const SizedBox.shrink();
+                final entries = snapshot.data!.where(
+                  (r) =>
+                      '${r['action']}'.startsWith('Referral download link') ||
+                      r['action'] ==
+                          'Targeted app release published to everyone',
+                );
+                return Text(
+                  entries.isEmpty
+                      ? 'Last changed: unavailable'
+                      : 'Last changed: ${entries.first['event_at']}',
+                  style: const TextStyle(fontSize: 12),
+                );
+              },
+            ),
           if (message != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),

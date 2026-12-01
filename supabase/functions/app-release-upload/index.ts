@@ -3,7 +3,7 @@ import { getSignedUrl } from 'npm:@aws-sdk/s3-request-presigner@3.899.0';
 import { createHandler } from './handler.mjs';
 import { preventDestinationOverwrite } from './r2_destination.mjs';
 import { createR2Client } from './r2_client.mjs';
-import { runStage, StageFailure } from './diagnostics.mjs';
+import { runStage, StageFailure, VerificationFailure } from './diagnostics.mjs';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
 const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -30,11 +30,7 @@ async function authorize(authorization: string): Promise<string | null> {
   return identity.id;
 }
 
-Deno.serve(createHandler({
-  publicBase,
-  authorize,
-  signUpload: (key: string, size: number) => getSignedUrl(s3, new PutObjectCommand({Bucket: bucket, Key: key, ContentLength: size, ContentType: contentType, IfNoneMatch: '*'}), {expiresIn: 900, signableHeaders: new Set(['content-length', 'content-type', 'if-none-match'])}),
-  copyUpload: async (source: string, target: string, size: number, metadata: {sha256: string; versionCode: number; versionName: string}) => {
+async function verifyUpload(source: string, size: number, metadata: {sha256: string; versionCode: number; versionName: string}) {
     const head = await runStage('staging_head', async () => {
       const object = await s3.send(new HeadObjectCommand({Bucket: bucket, Key: source}));
       if (object.ContentLength !== size || !object.ETag) throw new Error('Invalid upload');
@@ -45,6 +41,10 @@ Deno.serve(createHandler({
       const response = await fetch(validatorUrl, {method: 'POST', redirect: 'error',
         headers: {authorization: `Bearer ${validatorSecret}`, 'content-type': 'application/json'},
         body: JSON.stringify({url: sourceUrl, etag: head.ETag, size, ...metadata}), signal: AbortSignal.timeout(180000)});
+      if (response.status === 422) {
+        const result = await response.json().catch(() => ({}));
+        if (['hash', 'signature', 'package', 'version'].includes(result.check)) throw new VerificationFailure(result.check);
+      }
       if (!response.ok) throw new StageFailure('validator_request', response.status);
       return response;
     });
@@ -52,7 +52,17 @@ Deno.serve(createHandler({
       const result = await verification.json();
       if (result.sha256 !== metadata.sha256 || result.size !== size || result.versionCode !== metadata.versionCode) throw new Error('Invalid APK verification');
     });
-    await runStage('release_copy', () => s3.send(preventDestinationOverwrite(new CopyObjectCommand({Bucket: bucket, Key: target, CopySource: `${bucket}/${source}`, CopySourceIfMatch: head.ETag}))));
+    return head.ETag!;
+}
+
+Deno.serve(createHandler({
+  publicBase,
+  authorize,
+  signUpload: (key: string, size: number) => getSignedUrl(s3, new PutObjectCommand({Bucket: bucket, Key: key, ContentLength: size, ContentType: contentType, IfNoneMatch: '*'}), {expiresIn: 900, signableHeaders: new Set(['content-length', 'content-type', 'if-none-match'])}),
+  verifyUpload,
+  copyUpload: async (source: string, target: string, size: number, metadata: {sha256: string; versionCode: number; versionName: string}) => {
+    const etag = await verifyUpload(source, size, metadata);
+    await runStage('release_copy', () => s3.send(preventDestinationOverwrite(new CopyObjectCommand({Bucket: bucket, Key: target, CopySource: `${bucket}/${source}`, CopySourceIfMatch: etag}))));
   },
   publish: async ({userId, name, downloadUrl, data}: {userId: string; name: string; downloadUrl: string; data: Record<string, unknown>}) => {
     // Recheck the editor's current session after the potentially slow upload/copy.
