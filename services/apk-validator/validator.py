@@ -11,6 +11,11 @@ from pathlib import Path
 
 MAX_SIZE = 209715200
 
+class VerificationError(ValueError):
+    def __init__(self, check):
+        self.check = check
+        super().__init__('APK verification failed')
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError('Redirect forbidden')
@@ -19,18 +24,20 @@ def inspect_apk(path, metadata, signer, apksigner, aapt):
     with open(path, 'rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     if digest != metadata['sha256'] or Path(path).stat().st_size != metadata['size']:
-        raise ValueError('Hash/size mismatch')
+        raise VerificationError('hash')
     result = subprocess.run([apksigner, 'verify', '--verbose', '--print-certs', path],
                             check=True, capture_output=True, text=True, timeout=90).stdout
     certificates = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$', result, re.M)
     # Explicit allowlist: reject additional signers; rotation requires operator update.
     if len(certificates) != 1 or not hmac.compare_digest(certificates[0].lower(), signer):
-        raise ValueError('Untrusted signer')
+        raise VerificationError('signature')
     badging = subprocess.run([aapt, 'dump', 'badging', path], check=True,
                              capture_output=True, text=True, timeout=30).stdout
     package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging, re.M)
-    if not package or package[1] != 'space.freelan.app' or int(package[2]) != metadata['versionCode'] or package[3] != metadata['versionName']:
-        raise ValueError('Package/version mismatch')
+    if not package or package[1] != 'space.freelan.app':
+        raise VerificationError('package')
+    if int(package[2]) != metadata['versionCode'] or package[3] != metadata['versionName']:
+        raise VerificationError('version')
     return {'sha256': digest, 'size': metadata['size'], 'versionCode': int(package[2])}
 
 def application(environ, start_response):
@@ -69,6 +76,8 @@ def application(environ, start_response):
                     output.write(chunk)
             result = inspect_apk(path, data, signer, os.environ.get('APKSIGNER', '/opt/android/apksigner'), os.environ.get('AAPT', '/opt/android/aapt'))
         return respond('200 OK', result)
+    except VerificationError as exc:
+        return respond('422 Unprocessable Entity', {'error': 'verification_failed', 'check': exc.check})
     except Exception:
         # Never log presigned URLs, shared secrets, APK content or subprocess output.
         return respond('422 Unprocessable Entity', {'error': 'verification_failed'})

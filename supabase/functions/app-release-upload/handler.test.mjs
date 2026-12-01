@@ -140,3 +140,20 @@ test('targeted publication preserves the recipient and rejects malformed audienc
   assert.equal((await handler(request({...metadata, targetUser: id}))).status, 200);
   assert.equal(calls.find(c => c[0] === 'publish')[1].data.targetUser, id);
 });
+
+test('verification is editor-only, owns its staging key and never publishes', async () => {
+  const {handler, calls} = fixture({verifyUpload: async (...args) => { calls.push(['verify', ...args]); }});
+  assert.equal((await handler(request({...metadata, action: 'verify', key: `staging/other/${id}.apk`}))).status, 400);
+  const response = await handler(request({...metadata, action: 'verify'}));
+  assert.deepEqual(await response.json(), {verified: true});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'verify');
+});
+
+test('verification reports only a known failing check without publishing', async () => {
+  const {VerificationFailure} = await import('./diagnostics.mjs');
+  const {handler, calls} = fixture({verifyUpload: async () => { throw new VerificationFailure('signature'); }});
+  const response = await handler(request({...metadata, action: 'verify'}));
+  assert.deepEqual(await response.json(), {verified: false, failedCheck: 'signature'});
+  assert.deepEqual(calls, []);
+});

@@ -3,7 +3,7 @@
 const stages = new Set([
   'authorize', 'sign_upload', 'public_base', 'copy_upload', 'staging_head',
   'sign_download', 'validator_request', 'validator_result', 'release_copy',
-  'reauthorize', 'publish', 'publish_rpc',
+  'reauthorize', 'publish', 'publish_rpc', 'verify_upload',
 ]);
 
 function httpStatus(value) {
@@ -16,6 +16,13 @@ export class StageFailure extends Error {
     super('App release operation failed');
     this.stage = stages.has(stage) ? stage : 'unknown';
     this.httpStatus = httpStatus(status);
+  }
+}
+
+export class VerificationFailure extends StageFailure {
+  constructor(check) {
+    super('validator_result', 422);
+    this.check = ['hash', 'signature', 'package', 'version'].includes(check) ? check : null;
   }
 }
 
