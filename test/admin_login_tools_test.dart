@@ -96,10 +96,22 @@ void main() {
     await tester.pump();
     expect(find.text('Passwords must match.'), findsOneWidget);
     expect(requests.where((path) => path.startsWith('PUT ')), isEmpty);
-    await tester.enterText(find.byType(TextField).last, 'Synthetic-123A');
+    await tester.ensureVisible(find.text('Generate strong password'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Generate strong password'));
+    await tester.pump();
+    final passwordFields = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .toList();
+    final generated = passwordFields.first.controller!.text;
+    expect(meetsPasswordPolicy(generated), isTrue);
+    expect(passwordFields.last.controller!.text, generated);
+    expect(passwordFields.first.obscureText, isFalse);
+    expect(find.text('Passwords must match.'), findsNothing);
     await tester.tap(find.text('Save password'));
     await tester.pumpAndSettle();
     expect(requests.where((path) => path == 'PUT /auth/v1/user'), hasLength(1));
+    expect(requestBodies['/auth/v1/user']['password'], generated);
     await tester.pumpWidget(const SizedBox());
   });
   test(

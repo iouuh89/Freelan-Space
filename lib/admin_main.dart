@@ -17,6 +17,7 @@ import 'official_social_links.dart';
 import 'admin_app_releases.dart';
 import 'admin_notifications.dart';
 import 'admin_login_tools.dart';
+import 'admin_auth_design.dart';
 import 'auth_captcha.dart';
 import 'brand_wordmark.dart';
 import 'safe_error_widget.dart';
@@ -1203,27 +1204,28 @@ class _AdminSetupState extends State<AdminSetup> {
       children: [
         Text(
           at(context, 'setup'),
-          style: Theme.of(context).textTheme.headlineSmall,
+          style: const TextStyle(
+            color: authInk,
+            fontSize: 25,
+            fontWeight: FontWeight.w700,
+          ),
         ),
-        const SizedBox(height: 12),
-        Text(at(context, 'configHelp')),
+        const SizedBox(height: 10),
+        Text(
+          at(context, 'configHelp'),
+          style: const TextStyle(color: authMuted, height: 1.5, fontSize: 13),
+        ),
         const SizedBox(height: 20),
         TextField(
           controller: url,
           enabled: !busy,
-          decoration: InputDecoration(
-            labelText: at(context, 'url'),
-            border: const OutlineInputBorder(),
-          ),
+          decoration: adminAuthField(at(context, 'url'), Icons.link_rounded),
         ),
         const SizedBox(height: 16),
         TextField(
           controller: key,
           enabled: !busy,
-          decoration: InputDecoration(
-            labelText: at(context, 'key'),
-            border: const OutlineInputBorder(),
-          ),
+          decoration: adminAuthField(at(context, 'key'), Icons.key_rounded),
         ),
         const SizedBox(height: 16),
         if (error != null)
@@ -1252,96 +1254,125 @@ class AdminFrame extends StatelessWidget {
   final bool isSetup;
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 1100;
-    final panel = Card(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!wide) ...[
-              const Text(
-                'FREELAN SPACE  /  ADMIN',
-                style: TextStyle(
-                  color: adminViolet,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.2,
-                ),
-              ),
-              const SizedBox(height: 20),
-            ],
-            child,
-          ],
-        ),
+    final wide = MediaQuery.sizeOf(context).width >= 900;
+    final malayalam = Localizations.localeOf(context).languageCode == 'ml';
+    final panel = Container(
+      padding: EdgeInsets.all(wide ? 38 : 26),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xffe9e3f5)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x142a175d),
+            blurRadius: 45,
+            offset: Offset(0, 18),
+          ),
+        ],
       ),
+      child: Material(type: MaterialType.transparency, child: child),
     );
     return AdminDestinationScaffold(
       destination: isSetup ? AdminDestination.setup : AdminDestination.signIn,
       appBar: AppBar(
         title: const AdminBrand(),
         actions: [
-          TextButton(
-            onPressed: onLanguage,
-            child: Text(
-              Localizations.localeOf(context).languageCode == 'ml'
-                  ? 'English'
-                  : 'മലയാളം',
+          Padding(
+            padding: const EdgeInsets.only(right: 20),
+            child: TextButton.icon(
+              onPressed: onLanguage,
+              icon: const Icon(Icons.language_rounded, size: 18),
+              label: Text(malayalam ? 'English' : 'മലയാളം'),
             ),
           ),
         ],
       ),
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: wide ? 1500 : 500),
+            constraints: BoxConstraints(maxWidth: wide ? 1120 : 500),
             child: wide
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (!isSetup)
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  at(context, 'signIn'),
-                                  style: const TextStyle(
-                                    fontSize: 38,
-                                    color: adminInk,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.15,
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  Localizations.localeOf(context)
-                                              .languageCode ==
-                                          'ml'
-                                      ? 'Freelan Space admin workspace തുറക്കുക.'
-                                      : 'Access your Freelan Space admin workspace.',
-                                  style: const TextStyle(
-                                    color: adminMuted,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      SizedBox(width: isSetup ? 520 : 440, child: panel),
                       Expanded(
                         child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: AdminIllustration(
-                            isSetup ? 'connect' : 'signin',
-                            height: 360,
+                          padding: const EdgeInsets.only(right: 70),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xffece6fc),
+                                  borderRadius: BorderRadius.circular(30),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.shield_outlined,
+                                      color: authPurple,
+                                      size: 16,
+                                    ),
+                                    SizedBox(width: 8),
+                                    Text(
+                                      'FREELAN SPACE  /  ADMIN',
+                                      style: TextStyle(
+                                        color: authPurple,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 22),
+                              Text(
+                                isSetup
+                                    ? at(context, 'setup')
+                                    : at(context, 'signIn'),
+                                style: const TextStyle(
+                                  fontSize: 40,
+                                  color: adminInk,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.15,
+                                  letterSpacing: -1,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                isSetup
+                                    ? (malayalam
+                                          ? 'നിങ്ങളുടെ workspace ആരംഭിക്കാൻ project ബന്ധിപ്പിക്കുക.'
+                                          : 'Connect your project to get started with your admin workspace.')
+                                    : (malayalam
+                                          ? 'Freelan Space admin workspace തുറക്കുക.'
+                                          : 'Your workspace for managing Freelan Space, all in one place.'),
+                                style: const TextStyle(
+                                  color: adminMuted,
+                                  fontSize: 15,
+                                  height: 1.6,
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: AdminIllustration(
+                                  isSetup ? 'connect' : 'signin',
+                                  height: 250,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
+                      SizedBox(width: 460, child: panel),
                     ],
                   )
                 : panel,
@@ -1510,37 +1541,33 @@ class _AdminSignInState extends State<AdminSignIn> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (MediaQuery.sizeOf(context).width >= 1100) ...[
-          const Center(
-            child: Column(
-              children: [
-                FreelanMark(size: 40),
-                SizedBox(height: 8),
-                Text(
-                  'Freelan Space',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: adminInk,
-                  ),
-                ),
-                Text(
-                  'ADMIN PORTAL',
-                  style: TextStyle(
-                    fontSize: 10,
-                    letterSpacing: 2,
-                    color: adminMuted,
-                  ),
-                ),
-              ],
-            ),
+        const Text(
+          'WELCOME BACK',
+          style: TextStyle(
+            color: authPurple,
+            fontSize: 10,
+            letterSpacing: 1.5,
+            fontWeight: FontWeight.w700,
           ),
-        ] else
-          Text(
-            at(context, 'signIn'),
-            style: Theme.of(context).textTheme.headlineSmall,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          at(context, 'signIn'),
+          style: const TextStyle(
+            color: authInk,
+            fontSize: 25,
+            height: 1.2,
+            fontWeight: FontWeight.w700,
           ),
-        const SizedBox(height: 24),
+        ),
+        const SizedBox(height: 9),
+        Text(
+          Localizations.localeOf(context).languageCode == 'ml'
+              ? 'തുടരാൻ നിങ്ങളുടെ വിവരങ്ങൾ നൽകുക.'
+              : 'Enter your details to access your workspace.',
+          style: const TextStyle(color: authMuted, fontSize: 13, height: 1.5),
+        ),
+        const SizedBox(height: 26),
         TextField(
           key: const Key('admin_email'),
           controller: email,
@@ -1554,11 +1581,7 @@ class _AdminSignInState extends State<AdminSignIn> {
           autofillHints: const [AutofillHints.username],
           enabled: !busy,
           keyboardType: TextInputType.emailAddress,
-          decoration: InputDecoration(
-            labelText: at(context, 'email'),
-            prefixIcon: const Icon(Icons.mail_outline),
-            border: const OutlineInputBorder(),
-          ),
+          decoration: adminAuthField(at(context, 'email'), Icons.mail_outline),
         ),
         const SizedBox(height: 16),
         TextField(
@@ -1567,12 +1590,12 @@ class _AdminSignInState extends State<AdminSignIn> {
           autofillHints: const [AutofillHints.password],
           enabled: !busy,
           obscureText: !visible,
-          decoration: InputDecoration(
-            labelText: at(context, 'password'),
-            prefixIcon: const Icon(Icons.lock_outline),
-            border: const OutlineInputBorder(),
-            suffixIcon: IconButton(
-              onPressed: () => setState(() => visible = !visible),
+          decoration: adminAuthField(
+            at(context, 'password'),
+            Icons.lock_outline,
+            suffix: IconButton(
+              tooltip: visible ? 'Hide password' : 'Show password',
+              onPressed: busy ? null : () => setState(() => visible = !visible),
               icon: Icon(
                 visible
                     ? Icons.visibility_off_outlined
@@ -1583,8 +1606,12 @@ class _AdminSignInState extends State<AdminSignIn> {
         ),
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
           value: remember,
-          title: const Text('Save login securely on this Windows account'),
+          title: const Text(
+            'Save login securely on this Windows account',
+            style: TextStyle(fontSize: 12, color: authMuted),
+          ),
           onChanged: busy ? null : (value) => setState(() => remember = value!),
         ),
         if (saved != null)
