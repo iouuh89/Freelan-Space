@@ -50,7 +50,31 @@ Run Flutter analyzer/tests, Node worker tests and the disposable PostgreSQL inte
 
 <!-- coderabbit-ai-generated-section:v1:61ceccf02b903ec9e606b43e5c2bc7da7d191e6d2f21f3806381cc3d4996f629 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:5e1d112399ada88bd53bfb7f5785db94f3bc9c7e0f65bbb11640163b39a50766 -->
+
+## Additional notification features
+
+The audience controls can filter by language, recent sign-in, join date and push-enabled devices, exclude selected users, and optionally cap admin messages per user per UTC day. The cap defaults to no limit; it counts admin messages already recorded today. Advanced campaign dispatches serialize cap checks with each other, but older clients using the legacy send endpoint can race with the cap. Audience eligibility is evaluated at dispatch.
+
+Use `{{name}}` in titles or messages to insert the recipient's name (or “there” if unavailable); the resulting text is limited to 80/500 characters. Editors can preview supplied translations, attach a PNG/JPEG up to 512 KiB, and link to a specific accessible task or campaign. Images are stored in a public bucket and must not contain confidential content. An attachment removed from a composer is not deleted from storage.
+
+Recurring scheduled campaigns run daily or weekly until the selected end date, at fixed UTC intervals. Editing a pending occurrence replaces it atomically; cancelling it ends that recurrence. Shared templates are visible to editors but can only be changed or deleted by their owner. History can be searched and exported as CSV within its latest 100 entries. Read and action-click counts are recorded from the rollout onward; counts do not establish that a push was displayed.
+
+### Deployment of additional features
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:4d5faef880257bb32ec5fe3f33fd452db571d5cd3435d8561ebfab09fb0d9145 -->
+
+Apply `20261203050456_notification_insights.sql`, `20261203050508_notification_media.sql`, `20261203050521_notification_audience_rules.sql`, and `20261203050537_notification_recurrence.sql` in order, then deploy the updated `push-delivery` worker and distribute the updated admin and user applications. On 2026-12-03 these four migrations and push-delivery version 30 were deployed to project `stpxbshwdiupigymakfy`; both schedulers were active. Updated application builds and actual device delivery still need distribution and verification.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
 ## Campaign deployment
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 

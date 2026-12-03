@@ -134,3 +134,16 @@ test('admin action is forwarded only for an allowed destination', async () => {
   assert.deepEqual(fcmMessage('token', 'Hello', 'World', 'admin_message', 'tasks').message.data, {kind: 'admin_message', action: 'tasks'});
   assert.deepEqual(fcmMessage('token', 'Hello', 'World', 'admin_message', 'https://example.test').message.data, {kind: 'admin_message'});
 });
+
+test('admin push carries a safe action target, tracking id, and image', async () => {
+  const id = 'a1000000-0000-4000-8000-000000000001';
+  const target = 'a1000000-0000-4000-8000-000000000002';
+  const result = fcmMessage('token', 'Hello', 'World', 'admin_message', 'tasks', id, 'https://example.test/storage/image.png', target);
+  assert.equal(result.message.data.notification_id, id);
+  assert.equal(result.message.data.action_target, target);
+  assert.equal(result.message.notification.image, 'https://example.test/storage/image.png');
+  const invalid = fcmMessage('token', 'Hello', 'World', 'approved', 'tasks', id, 'http://example.test/image', target);
+  assert.equal(invalid.message.notification.image, undefined);
+  assert.equal(invalid.message.data.notification_id, undefined);
+  assert.equal(invalid.message.data.action_target, undefined);
+});
