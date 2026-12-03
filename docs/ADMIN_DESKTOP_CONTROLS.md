@@ -4,7 +4,13 @@
 
 ## Delivery channels
 
-Send notification has separate In-app notification and Push notification checkboxes. Select either or both. Push only messages are excluded from the user's notification inbox through database RLS. Existing clients keep sending to both channels. Retrying the same request and delivery selection does not duplicate notifications.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7b1a09f9813820e2e3f06b2d4c0ee8269937d2e0104ecf24a120039041d1728c -->
+
+Open **In-app notification** or **Push notification** under App management to compose a message for that channel. The composer includes recipient search, templates and a live preview. In-app messages appear in the user's notification inbox; push messages go to registered devices with push enabled. Sending to both channels requires sending from each page. Retrying unchanged content on the same page does not duplicate notification records.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Saved sign-in and password recovery
 

@@ -77,6 +77,8 @@ const labels = <String, List<String>>{
   'directory': ['MEMBER DIRECTORY', 'MEMBER DIRECTORY'],
   'coinSettings': ['Coin settings', 'Coin settings'],
   'sendNotifications': ['Send notification', 'Notification അയയ്ക്കുക'],
+  'inAppNotifications': ['In-app notification', 'In-app notification'],
+  'pushNotifications': ['Push notification', 'Push notification'],
   'workspaceMenu': ['Workspace', 'Workspace'],
   'allUsersFilter': ['All users', 'എല്ലാ users'],
   'joinDateFilter': ['Join date (UTC)', 'ചേർന്ന തീയതി (UTC)'],
@@ -4719,11 +4721,20 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
       client: (widget.gateway as SupabaseAdminGateway).client,
       canEdit: role == 'editor',
     ),
-    'sendNotifications' => AdminSendNotificationPage(
+    'inAppNotifications' || 'pushNotifications' => AdminSendNotificationPage(
+      key: ValueKey(key),
       gateway: SupabaseAdminNotificationGateway(
         (widget.gateway as SupabaseAdminGateway).client,
       ),
       canEdit: role == 'editor',
+      channel: key == 'pushNotifications'
+          ? AdminNotificationChannel.push
+          : AdminNotificationChannel.inApp,
+      onChannelChanged: (channel) => select(
+        channel == AdminNotificationChannel.push
+            ? 'pushNotifications'
+            : 'inAppNotifications',
+      ),
     ),
     'socialLinks' => AdminSocialLinksPage(
       client: (widget.gateway as SupabaseAdminGateway).client,
@@ -4799,7 +4810,8 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
       Icons.settings_outlined,
       [
         ('userFeatures', Icons.tune_outlined),
-        ('sendNotifications', Icons.send_outlined),
+        ('inAppNotifications', Icons.inbox_outlined),
+        ('pushNotifications', Icons.notifications_active_outlined),
         ('updates', Icons.system_update),
         ('homeSlides', Icons.view_carousel_outlined),
         ('socialLinks', Icons.public),
@@ -4820,7 +4832,8 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
     'deletedAccounts' ||
     'walletsManagement' ||
     'userFeatures' ||
-    'sendNotifications' ||
+    'inAppNotifications' ||
+    'pushNotifications' ||
     'updates' ||
     'homeSlides' ||
     'socialLinks' => widget.gateway is SupabaseAdminGateway,

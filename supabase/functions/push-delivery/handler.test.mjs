@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHandler} from './handler.mjs';
+import {fcmMessage} from './payload.mjs';
 
 test('requires service bearer and reports only counts', async () => {
  let calls=0; const done=[];
@@ -119,4 +120,17 @@ test('preferred task alerts use a clear task notification', async () => {
  const handler=createHandler({secret:'local-secret',claim:async()=>[{job_id:'task',lease_id:'lease',token:'synthetic',kind:'preferred_task'}],send:async(_token,title,body,kind)=>{sent={title,body,kind};return {success:true,permanent:false}},finish:async()=>{}});
  await handler(new Request('https://worker.test',{method:'POST',headers:{authorization:'Bearer local-secret'}}));
  assert.equal(sent.kind,'preferred_task');assert.match(sent.title,/preferred task/i);assert.match(sent.body,/selected category/i);
+});
+
+test('admin action is forwarded only for an allowed destination', async () => {
+  const sent = [];
+  const handler = createHandler({secret: 'secret', claim: async () => [
+    {job_id: '1', lease_id: 'a', token: 'token', kind: 'admin_message', title: 'Hello', body: 'World', action: 'tasks'},
+    {job_id: '2', lease_id: 'b', token: 'token', kind: 'admin_message', title: 'Hello', body: 'World', action: 'https://example.test'},
+  ], send: async (...args) => { sent.push(args); return {success: true}; }, finish: async () => {}});
+  await handler(new Request('https://example.test', {method: 'POST', headers: {authorization: 'Bearer secret'}}));
+  assert.equal(sent[0][4], 'tasks');
+  assert.equal(sent[1].length, 4);
+  assert.deepEqual(fcmMessage('token', 'Hello', 'World', 'admin_message', 'tasks').message.data, {kind: 'admin_message', action: 'tasks'});
+  assert.deepEqual(fcmMessage('token', 'Hello', 'World', 'admin_message', 'https://example.test').message.data, {kind: 'admin_message'});
 });
