@@ -246,6 +246,44 @@ void main() {
     expect(opened, 'tasks');
   });
 
+  testWidgets('admin notification forwards its specific destination', (
+    tester,
+  ) async {
+    String? action;
+    String? notificationId;
+    String? targetId;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: NotificationsPage(
+          stream: Stream.value([
+            {
+              'id': 'notification-1',
+              'kind': 'admin_message',
+              'title': 'Notice',
+              'body': 'Open task',
+              'admin_action': 'tasks',
+              'admin_action_target': 'task-1',
+              'created_at': '2026-11-11T10:00:00Z',
+              'read_at': null,
+            },
+          ]),
+          markRead: (_) async {},
+          onOpenActionTarget: (a, n, t) {
+            action = a;
+            notificationId = n;
+            targetId = t;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Open'));
+    await tester.pumpAndSettle();
+    expect(action, 'tasks');
+    expect(notificationId, 'notification-1');
+    expect(targetId, 'task-1');
+  });
+
   testWidgets('user can read the admin title and message and mark it read', (
     tester,
   ) async {

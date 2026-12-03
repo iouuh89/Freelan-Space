@@ -2221,12 +2221,19 @@ class NotificationsPage extends StatefulWidget {
     required this.markRead,
     this.onOpen,
     this.onOpenAction,
+    this.onOpenActionItem,
+    this.onOpenActionTarget,
+    this.imageUrl,
     this.filterFeatureLoader,
   });
   final Stream<List<Map<String, dynamic>>> stream;
   final Future<void> Function(String id) markRead;
   final void Function(String kind)? onOpen;
   final void Function(String action)? onOpenAction;
+  final void Function(String action, String id)? onOpenActionItem;
+  final void Function(String action, String id, String? target)?
+  onOpenActionTarget;
+  final String Function(String path)? imageUrl;
   final Future<bool> Function()? filterFeatureLoader;
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -2244,6 +2251,21 @@ class _NotificationsPageState extends State<NotificationsPage> {
           if (mounted) setState(() => filtersEnabled = value);
         })
         .catchError((_) {});
+  }
+
+  void _openAdminItem(Map<String, dynamic> item) {
+    final action = item['admin_action'] as String;
+    if (widget.onOpenActionTarget != null && item['id'] is String) {
+      widget.onOpenActionTarget!(
+        action,
+        item['id'] as String,
+        item['admin_action_target'] as String?,
+      );
+    } else if (widget.onOpenActionItem != null && item['id'] is String) {
+      widget.onOpenActionItem!(action, item['id'] as String);
+    } else {
+      widget.onOpenAction?.call(action);
+    }
   }
 
   @override
@@ -2345,9 +2367,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
                   onTap:
                       item['kind'] == 'admin_message' &&
                           item['admin_action'] is String &&
-                          widget.onOpenAction != null
-                      ? () =>
-                            widget.onOpenAction!(item['admin_action'] as String)
+                          (widget.onOpenAction != null ||
+                              widget.onOpenActionItem != null ||
+                              widget.onOpenActionTarget != null)
+                      ? () => _openAdminItem(item)
                       : item['kind'] == 'app_update'
                       ? () => Navigator.push(
                           context,
@@ -2413,43 +2436,71 @@ class _NotificationsPageState extends State<NotificationsPage> {
                       '${tr(context, 'notificationCoins')}: +${item['amount']}',
                     _ => tr(context, 'notifications'),
                   }),
-                  subtitle: Text(
-                    [
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        [
+                          if (item['kind'] == 'admin_message' &&
+                              item['body'] is String)
+                            item['body'] as String,
+                          if ((item['kind'] == 'saved_task_unavailable' ||
+                                  item['kind'] == 'saved_task_reminder' ||
+                                  item['kind'] == 'preferred_task') &&
+                              item['saved_task_link'] is String)
+                            item['saved_task_link'] as String,
+                          if (item['read_at'] == null)
+                            tr(context, 'notificationUnread'),
+                          if (DateTime.tryParse(
+                                item['created_at']?.toString() ?? '',
+                              )
+                              case final date?)
+                            MaterialLocalizations.of(context)
+                                .formatShortDate(date.toLocal()),
+                        ].join(' · '),
+                      ),
                       if (item['kind'] == 'admin_message' &&
-                          item['body'] is String)
-                        item['body'] as String,
-                      if ((item['kind'] == 'saved_task_unavailable' ||
-                              item['kind'] == 'saved_task_reminder' ||
-                              item['kind'] == 'preferred_task') &&
-                          item['saved_task_link'] is String)
-                        item['saved_task_link'] as String,
-                      if (item['read_at'] == null)
-                        tr(context, 'notificationUnread'),
-                      if (DateTime.tryParse(
-                            item['created_at']?.toString() ?? '',
-                          )
-                          case final date?)
-                        MaterialLocalizations.of(context)
-                            .formatShortDate(date.toLocal()),
-                    ].join(' · '),
+                          item['admin_image_path'] is String &&
+                          widget.imageUrl != null &&
+                          RegExp(r'^[a-f0-9-]{36}\.(png|jpg)$')
+                              .hasMatch(item['admin_image_path'] as String))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.network(
+                              widget.imageUrl!(
+                                item['admin_image_path'] as String,
+                              ),
+                              height: 100,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   trailing:
                       item['read_at'] == null ||
                           (item['kind'] == 'admin_message' &&
                               item['admin_action'] is String &&
-                              widget.onOpenAction != null)
+                              (widget.onOpenAction != null ||
+                                  widget.onOpenActionItem != null ||
+                                  widget.onOpenActionTarget != null))
                       ? Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (item['kind'] == 'admin_message' &&
                                 item['admin_action'] is String &&
-                                widget.onOpenAction != null)
+                                (widget.onOpenAction != null ||
+                                    widget.onOpenActionItem != null ||
+                                    widget.onOpenActionTarget != null))
                               IconButton(
                                 tooltip: uf(context, 'Open', 'തുറക്കുക'),
                                 icon: const Icon(Icons.open_in_new),
-                                onPressed: () => widget.onOpenAction!(
-                                  item['admin_action'] as String,
-                                ),
+                                onPressed: () => _openAdminItem(item),
                               ),
                             if (item['read_at'] == null)
                               IconButton(
@@ -2540,7 +2591,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   Future<void> _openPushMessage(RemoteMessage message) async {
     if (message.data['kind'] == 'admin_message') {
-      await openAdminAction(message.data['action']?.toString());
+      await openAdminAction(
+        message.data['action']?.toString(),
+        notificationId: message.data['notification_id']?.toString(),
+        target: message.data['action_target']?.toString(),
+      );
     } else {
       await openShortcut(message.data['kind']?.toString());
     }
@@ -2549,6 +2604,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Future<void> openAdminAction(
     String? action, {
     bool fromNotifications = false,
+    String? notificationId,
+    String? target,
   }) async {
     if (!{
       'tasks',
@@ -2566,7 +2623,81 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     } catch (_) {
       return;
     }
+    Map<String, dynamic>? targetCampaign;
+    if (target != null &&
+        target.isNotEmpty &&
+        (action == 'tasks' || action == 'campaigns')) {
+      if (!RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+        caseSensitive: false,
+      ).hasMatch(target)) {
+        return;
+      }
+      try {
+        final row = await db
+            .from('campaigns')
+            .select('id,type,ownerId')
+            .eq('id', target)
+            .maybeSingle();
+        if (!mounted) return;
+        if (row == null ||
+            !earnCategories.contains(row['type']) ||
+            (action == 'campaigns' && row['ownerId'] != widget.user.id)) {
+          toast(
+            context,
+            uf(context, 'This item is unavailable.', 'ഈ item ലഭ്യമല്ല.'),
+          );
+          return;
+        }
+        targetCampaign = Map<String, dynamic>.from(row);
+      } catch (_) {
+        if (mounted) {
+          toast(
+            context,
+            uf(context, 'This item is unavailable.', 'ഈ item ലഭ്യമല്ല.'),
+          );
+        }
+        return;
+      }
+    }
+    if (notificationId != null) {
+      unawaited(
+        db
+            .rpc(
+              'record_admin_notification_click',
+              params: {'p_notification': notificationId},
+            )
+            .then<void>((_) {})
+            .catchError((Object _) {}),
+      );
+    }
     if (fromNotifications) Navigator.pop(context);
+    if (targetCampaign != null && mounted) {
+      final type = targetCampaign['type'] as String;
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => action == 'tasks'
+              ? TaskCategoryPage(
+                  uid: widget.user.id,
+                  type: type,
+                  focusId: target,
+                )
+              : UserPageScaffold(
+                  identity: UserPageIdentity.campaigns,
+                  appBar: AppBar(title: Text(tr(context, type))),
+                  body: SafeArea(
+                    child: Campaigns(
+                      uid: widget.user.id,
+                      categoryType: type,
+                      focusId: target,
+                    ),
+                  ),
+                ),
+        ),
+      );
+      return;
+    }
     switch (action) {
       case 'tasks':
         setState(() => selected = 1);
@@ -2773,9 +2904,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         onOpen: (kind) {
           unawaited(openShortcut(kind, fromNotifications: true));
         },
-        onOpenAction: (action) {
-          unawaited(openAdminAction(action, fromNotifications: true));
+        onOpenActionTarget: (action, id, target) {
+          unawaited(
+            openAdminAction(
+              action,
+              fromNotifications: true,
+              notificationId: id,
+              target: target,
+            ),
+          );
         },
+        imageUrl: (path) =>
+            db.storage.from('notification-images').getPublicUrl(path),
         markRead: (id) async {
           await db
               .from('notifications')
@@ -4814,7 +4954,9 @@ class Campaigns extends StatefulWidget {
     this.now,
     this.categoryType,
     this.initialCampaigns,
+    this.focusId,
   });
+  final String? focusId;
   final String uid;
   final Stream<List<Map<String, dynamic>>>? campaignsStream;
   final Widget Function(String campaignId)? reviewsBuilder;
@@ -4949,6 +5091,7 @@ class _CampaignsState extends State<Campaigns> {
           .where(
             (doc) =>
                 doc['type'] == widget.categoryType &&
+                (widget.focusId == null || doc['id'] == widget.focusId) &&
                 (selectedStatus == 'all' || doc['status'] == selectedStatus),
           )
           .toList();

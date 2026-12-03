@@ -1,13 +1,50 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:file_selector/file_selector.dart';
 
 import 'admin_destination.dart';
+import 'home_slides.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 String _t(BuildContext context, String en, String ml) =>
     Localizations.localeOf(context).languageCode == 'ml' ? ml : en;
+
+String notificationHistoryCsv(List<Map<String, dynamic>> items) {
+  String cell(Object? raw) {
+    var value = raw?.toString() ?? '';
+    if (RegExp(r'^[\s]*[=+@-]').hasMatch(value)) value = "'$value";
+    return '"${value.replaceAll('"', '""')}"';
+  }
+
+  final csv = StringBuffer(
+    'Title,Message,Channel,Audience,Status,Scheduled UTC,Recipients,Queued,Sent,Failed,Read,Clicks\r\n',
+  );
+  for (final item in items) {
+    final payload = item['payload'] as Map;
+    final message = (payload['translations'] as Map)['en'] as Map;
+    csv.writeln(
+      [
+        message['title'],
+        message['body'],
+        payload['channel'],
+        payload['audience'],
+        item['status'],
+        item['scheduled_at'],
+        item['recipient_count'],
+        item['queued'],
+        item['sent'],
+        item['failed'],
+        item['read_count'],
+        item['click_count'],
+      ].map(cell).join(','),
+    );
+  }
+  return csv.toString();
+}
 
 abstract class AdminNotificationGateway {
   Future<List<Map<String, dynamic>>> search(String query, int offset);
@@ -44,8 +81,29 @@ abstract class AdvancedAdminNotificationGateway {
   Future<void> deleteItem(String id);
 }
 
+abstract class NotificationAudienceRulesGateway {
+  Future<Map<String, dynamic>> replaceScheduled(
+    String id,
+    String requestId,
+    Map<String, dynamic> payload,
+    DateTime schedule,
+  );
+  Future<Map<String, dynamic>> audienceStatsWithRules(
+    Map<String, dynamic> payload,
+  );
+}
+
+abstract class NotificationMediaGateway {
+  Future<String> uploadNotificationImage(Uint8List bytes, String mime);
+  String notificationImageUrl(String path);
+}
+
 class SupabaseAdminNotificationGateway
-    implements AdminNotificationGateway, AdvancedAdminNotificationGateway {
+    implements
+        AdminNotificationGateway,
+        AdvancedAdminNotificationGateway,
+        NotificationAudienceRulesGateway,
+        NotificationMediaGateway {
   const SupabaseAdminNotificationGateway(this.client);
   final SupabaseClient client;
   @override
@@ -89,6 +147,44 @@ class SupabaseAdminNotificationGateway
     await client.rpc(
       'admin_notification_audience_stats',
       params: {'p_audience': audience, 'p_users': users},
+    ) as Map,
+  );
+  @override
+  Future<String> uploadNotificationImage(Uint8List bytes, String mime) async {
+    final path = '${_requestId()}.${mime == 'image/png' ? 'png' : 'jpg'}';
+    await client.storage
+        .from('notification-images')
+        .uploadBinary(path, bytes, fileOptions: FileOptions(contentType: mime));
+    return path;
+  }
+
+  @override
+  String notificationImageUrl(String path) =>
+      client.storage.from('notification-images').getPublicUrl(path);
+  @override
+  Future<Map<String, dynamic>> replaceScheduled(
+    String id,
+    String requestId,
+    Map<String, dynamic> payload,
+    DateTime schedule,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'admin_replace_scheduled_notification',
+      params: {
+        'p_id': id,
+        'p_request_id': requestId,
+        'p_payload': payload,
+        'p_scheduled_at': schedule.toUtc().toIso8601String(),
+      },
+    ) as Map,
+  );
+  @override
+  Future<Map<String, dynamic>> audienceStatsWithRules(
+    Map<String, dynamic> payload,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'admin_notification_audience_stats_v2',
+      params: {'p_payload': payload},
     ) as Map,
   );
   @override
@@ -215,7 +311,8 @@ class AdminSendNotificationPage extends StatefulWidget {
 class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
   final query = TextEditingController(),
       title = TextEditingController(),
-      body = TextEditingController();
+      body = TextEditingController(),
+      actionTarget = TextEditingController();
   bool allUsers = false, loading = false, sending = false;
   bool get inApp => widget.channel == AdminNotificationChannel.inApp;
   bool get push => widget.channel == AdminNotificationChannel.push;
@@ -228,7 +325,14 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
   bool get advanced => widget.gateway is AdvancedAdminNotificationGateway;
   AdvancedAdminNotificationGateway get advancedGateway =>
       widget.gateway as AdvancedAdminNotificationGateway;
-  String audience = 'selected', action = '';
+  String audience = 'selected', action = '', previewLanguage = 'en';
+  String? imagePath, editingCampaignId;
+  String recurrence = 'none';
+  int repeatDays = 30;
+  bool shareTemplate = false, pushEnabledOnly = false;
+  String filterLanguage = 'any';
+  int activeDays = 0, joinedDays = 0, dailyLimit = 0;
+  final excludedUsers = <String, Map<String, dynamic>>{};
   DateTime? scheduledAt;
   final selectedUsers = <String, Map<String, dynamic>>{};
   final translations = <String, List<TextEditingController>>{
@@ -240,6 +344,11 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     super.initState();
     title.addListener(_refreshPreview);
     body.addListener(_refreshPreview);
+    for (final pair in translations.values) {
+      for (final controller in pair) {
+        controller.addListener(_refreshPreview);
+      }
+    }
     selected = widget.initialRecipient == null
         ? null
         : Map.of(widget.initialRecipient!);
@@ -260,6 +369,7 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     query.dispose();
     title.dispose();
     body.dispose();
+    actionTarget.dispose();
     super.dispose();
   }
 
@@ -429,6 +539,25 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     'audience': testUser == null ? audience : 'selected',
     'users': testUser == null ? selectedUsers.keys.toList() : [testUser['id']],
     'action': action,
+    if (imagePath != null) 'image_path': imagePath,
+    if (testUser == null && recurrence != 'none') 'recurrence': recurrence,
+    if (testUser == null && recurrence != 'none' && scheduledAt != null)
+      'repeat_until': scheduledAt!
+          .toUtc()
+          .add(Duration(days: repeatDays))
+          .toIso8601String(),
+    if ((action == 'tasks' || action == 'campaigns') &&
+        actionTarget.text.trim().isNotEmpty)
+      'action_target': actionTarget.text.trim(),
+    if (widget.gateway is NotificationAudienceRulesGateway && testUser == null)
+      'filters': {
+        'language': filterLanguage,
+        'push_enabled': pushEnabledOnly,
+        'active_days': activeDays,
+        'joined_days': joinedDays,
+        'daily_limit': dailyLimit,
+        'exclude': excludedUsers.keys.toList(),
+      },
     'translations': {
       'en': {'title': title.text.trim(), 'body': body.text.trim()},
       for (final entry in translations.entries)
@@ -442,8 +571,11 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
 
   Map<String, dynamic> _savedPayload(String kind) => {
     'campaign': _campaignPayload(),
+    if (kind == 'template') 'shared': shareTemplate,
     if (kind == 'draft') 'selected_users': selectedUsers.values.toList(),
+    if (kind == 'draft') 'excluded_users': excludedUsers.values.toList(),
     if (kind == 'draft') 'schedule': scheduledAt?.toIso8601String(),
+    if (kind == 'draft') 'repeat_days': repeatDays,
   };
 
   void _restoreSaved(Map<String, dynamic> saved, String kind) {
@@ -460,8 +592,24 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
         entry.value[1].text = pair['body'] as String? ?? '';
       }
       action = data['action'] as String? ?? '';
+      actionTarget.text = data['action_target'] as String? ?? '';
+      imagePath = data['image_path'] as String?;
+      if (kind == 'template') shareTemplate = saved['shared'] == true;
       if (kind == 'draft') {
         audience = data['audience'] as String? ?? 'selected';
+        recurrence = data['recurrence'] as String? ?? 'none';
+        repeatDays = saved['repeat_days'] as int? ?? 30;
+        final filters = data['filters'] is Map ? data['filters'] as Map : {};
+        filterLanguage = filters['language'] as String? ?? 'any';
+        pushEnabledOnly = filters['push_enabled'] == true;
+        activeDays = filters['active_days'] as int? ?? 0;
+        joinedDays = filters['joined_days'] as int? ?? 0;
+        dailyLimit = filters['daily_limit'] as int? ?? 0;
+        excludedUsers.clear();
+        for (final raw in (saved['excluded_users'] as List? ?? [])) {
+          final user = Map<String, dynamic>.from(raw as Map);
+          excludedUsers[user['id'] as String] = user;
+        }
         selectedUsers.clear();
         for (final raw in (saved['selected_users'] as List? ?? [])) {
           final user = Map<String, dynamic>.from(raw as Map);
@@ -475,8 +623,42 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
   }
 
   Future<void> sendAdvanced({Map<String, dynamic>? testUser}) async {
+    if (testUser == null && editingCampaignId != null && scheduledAt == null) {
+      setState(
+        () => error = _t(
+          context,
+          'Choose a future schedule for the edited notification.',
+          'പുതിയ schedule തിരഞ്ഞെടുക്കുക.',
+        ),
+      );
+      return;
+    }
+    if (testUser == null && recurrence != 'none' && scheduledAt == null) {
+      setState(
+        () => error = _t(
+          context,
+          'Choose a schedule before setting a recurrence.',
+          'ആദ്യം schedule തിരഞ്ഞെടുക്കുക.',
+        ),
+      );
+      return;
+    }
     final payload = _campaignPayload(testUser: testUser);
     final messages = payload['translations'] as Map<String, dynamic>;
+    if (payload['action_target'] is String &&
+        !RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+          caseSensitive: false,
+        ).hasMatch(payload['action_target'] as String)) {
+      setState(
+        () => error = _t(
+          context,
+          'Enter a valid campaign ID.',
+          'ശരിയായ campaign ID നൽകുക.',
+        ),
+      );
+      return;
+    }
     if (!widget.canEdit ||
         (payload['audience'] == 'selected' &&
             (payload['users'] as List).isEmpty) ||
@@ -500,7 +682,11 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
       return;
     }
     final schedule = testUser == null ? scheduledAt : null;
-    final identity = jsonEncode([payload, schedule?.toUtc().toIso8601String()]);
+    final identity = jsonEncode([
+      payload,
+      schedule?.toUtc().toIso8601String(),
+      testUser == null ? editingCampaignId : null,
+    ]);
     final retry = requestId != null && lastPayload == identity;
     if (!retry && schedule != null && !schedule.isAfter(DateTime.now())) {
       setState(
@@ -524,10 +710,13 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
       });
       Map<String, dynamic> stats;
       try {
-        stats = await advancedGateway.audienceStats(
-          payload['audience'] as String,
-          (payload['users'] as List).cast<String>(),
-        );
+        stats = widget.gateway is NotificationAudienceRulesGateway
+            ? await (widget.gateway as NotificationAudienceRulesGateway)
+                  .audienceStatsWithRules(payload)
+            : await advancedGateway.audienceStats(
+                payload['audience'] as String,
+                (payload['users'] as List).cast<String>(),
+              );
       } catch (_) {
         if (mounted) {
           setState(() {
@@ -608,11 +797,19 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
       error = null;
     });
     try {
-      final result = await advancedGateway.submitCampaign(
-        requestId!,
-        payload,
-        schedule,
-      );
+      final result =
+          editingCampaignId != null &&
+              testUser == null &&
+              schedule != null &&
+              widget.gateway is NotificationAudienceRulesGateway
+          ? await (widget.gateway as NotificationAudienceRulesGateway)
+                .replaceScheduled(
+                  editingCampaignId!,
+                  requestId!,
+                  payload,
+                  schedule,
+                )
+          : await advancedGateway.submitCampaign(requestId!, payload, schedule);
       if (!mounted) return;
       setState(() {
         requestId = null;
@@ -626,6 +823,10 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
             }
           }
           scheduledAt = null;
+          editingCampaignId = null;
+          recurrence = 'none';
+          imagePath = null;
+          actionTarget.clear();
         }
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -658,6 +859,65 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
             context,
             'Could not confirm the request. Retry without changing it. Scheduling requires pg_cron.',
             'Request സ്ഥിരീകരിക്കാനായില്ല. മാറ്റാതെ വീണ്ടും ശ്രമിക്കുക.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> chooseNotificationImage() async {
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: [
+          const XTypeGroup(
+            label: 'PNG or JPEG',
+            extensions: ['png', 'jpg', 'jpeg'],
+          ),
+        ],
+      );
+      if (file == null || !mounted) return;
+      if (await file.length() > 524288) {
+        throw const FormatException('Too large');
+      }
+      final bytes = await file.readAsBytes();
+      final mime =
+          bytes.length >= 8 &&
+              bytes[0] == 137 &&
+              bytes[1] == 80 &&
+              bytes[2] == 78 &&
+              bytes[3] == 71
+          ? 'image/png'
+          : bytes.length >= 3 &&
+                bytes[0] == 255 &&
+                bytes[1] == 216 &&
+                bytes[2] == 255
+          ? 'image/jpeg'
+          : null;
+      if (mime == null) throw const FormatException('Invalid image');
+      await HomeSlide.parse({
+        'id': 'preview',
+        'kind': 'image',
+        'title': 'Preview',
+        'mime': mime,
+        'image_base64': base64Encode(bytes),
+      });
+      if (!mounted) return;
+      setState(() {
+        sending = true;
+        error = null;
+      });
+      final path = await (widget.gateway as NotificationMediaGateway)
+          .uploadNotificationImage(bytes, mime);
+      if (mounted) setState(() => imagePath = path);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Choose a valid PNG or JPEG up to 512 KB. Upload requires editor access.',
+            '512 KB-ൽ താഴെയുള്ള PNG അല്ലെങ്കിൽ JPEG തിരഞ്ഞെടുക്കുക.',
           ),
         );
       }
@@ -895,34 +1155,45 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
                       for (final item in items)
                         ListTile(
                           title: Text(item['name'] as String),
+                          subtitle: item['shared'] == true
+                              ? Text(
+                                  _t(
+                                    context,
+                                    'Shared template',
+                                    'Shared template',
+                                  ),
+                                )
+                              : null,
                           onTap: () => Navigator.pop(context, {
                             'operation': 'load',
                             'item': item,
                           }),
-                          trailing: Wrap(
-                            children: [
-                              IconButton(
-                                tooltip: _t(
-                                  context,
-                                  'Replace with current',
-                                  'നിലവിലെ message save ചെയ്യുക',
+                          trailing: item['can_modify'] == false
+                              ? null
+                              : Wrap(
+                                  children: [
+                                    IconButton(
+                                      tooltip: _t(
+                                        context,
+                                        'Replace with current',
+                                        'നിലവിലെ message save ചെയ്യുക',
+                                      ),
+                                      onPressed: () => Navigator.pop(context, {
+                                        'operation': 'replace',
+                                        'item': item,
+                                      }),
+                                      icon: const Icon(Icons.save_outlined),
+                                    ),
+                                    IconButton(
+                                      tooltip: _t(context, 'Delete', 'Delete'),
+                                      onPressed: () => Navigator.pop(context, {
+                                        'operation': 'delete',
+                                        'item': item,
+                                      }),
+                                      icon: const Icon(Icons.delete_outline),
+                                    ),
+                                  ],
                                 ),
-                                onPressed: () => Navigator.pop(context, {
-                                  'operation': 'replace',
-                                  'item': item,
-                                }),
-                                icon: const Icon(Icons.save_outlined),
-                              ),
-                              IconButton(
-                                tooltip: _t(context, 'Delete', 'Delete'),
-                                onPressed: () => Navigator.pop(context, {
-                                  'operation': 'delete',
-                                  'item': item,
-                                }),
-                                icon: const Icon(Icons.delete_outline),
-                              ),
-                            ],
-                          ),
                         ),
                     ],
                   ),
@@ -960,84 +1231,288 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     }
   }
 
+  Future<void> exportHistory(List<Map<String, dynamic>> items) async {
+    try {
+      final location = await getSaveLocation(
+        suggestedName: 'notification-history.csv',
+        acceptedTypeGroups: [
+          const XTypeGroup(label: 'CSV', extensions: ['csv']),
+        ],
+      );
+      if (location == null) return;
+      await XFile.fromData(
+        Uint8List.fromList(utf8.encode(notificationHistoryCsv(items))),
+        mimeType: 'text/csv',
+      ).saveTo(location.path);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _t(context, 'History exported.', 'History export ചെയ്തു.'),
+            ),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Could not export history.',
+            'History export ചെയ്യാനായില്ല.',
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> showHistory() async {
     try {
       final items = await advancedGateway.history();
       if (!mounted) return;
-      final cancelId = await showDialog<String>(
+      var query = '', channel = 'all', status = 'all';
+      final historyChoice = await showDialog<Map<String, dynamic>>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Text(
-            _t(context, 'Notification history', 'Notification history'),
-          ),
-          content: SizedBox(
-            width: 620,
-            child: items.isEmpty
-                ? Text(_t(context, 'No campaign history yet.', 'History ഇല്ല.'))
-                : ListView(
-                    shrinkWrap: true,
-                    children: [
-                      const Text(
-                        'Push counts are device jobs. Sent means accepted by the provider, not displayed.',
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            final visible = items.where((item) {
+              final payload = item['payload'] as Map;
+              final message = (payload['translations'] as Map)['en'] as Map;
+              final text =
+                  '${message['title']} ${message['body']} ${item['scheduled_at']}'
+                      .toLowerCase();
+              return text.contains(query.toLowerCase()) &&
+                  (channel == 'all' || payload['channel'] == channel) &&
+                  (status == 'all' || item['status'] == status);
+            }).toList();
+            return AlertDialog(
+              title: Text(
+                _t(context, 'Notification history', 'Notification history'),
+              ),
+              content: SizedBox(
+                width: 680,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _t(
+                        context,
+                        'Latest 100 sends. Sent means provider acceptance; read and click counts start after this update.',
+                        'കഴിഞ്ഞ 100 sends തിരയാം.',
                       ),
-                      for (final item in items)
-                        Builder(
-                          builder: (context) {
-                            final payload = item['payload'] as Map;
-                            final message =
-                                (payload['translations'] as Map)['en'] as Map;
-                            final details =
-                                item['recipient_details'] as List? ?? [];
-                            final names = <String, String>{
-                              for (final raw in details)
-                                (raw as Map)['id'].toString():
-                                    raw['email']?.toString() ??
-                                    raw['id'].toString(),
-                            };
-                            final users = (payload['users'] as List? ?? [])
-                                .map(
-                                  (id) => names[id.toString()] ?? id.toString(),
-                                )
-                                .join(', ');
-                            return ListTile(
-                              title: Text(message['title'] as String),
-                              subtitle: Text(
-                                "${message['body']}\n${payload['channel']} · ${payload['audience']} · ${item['status']}\n${item['scheduled_at']}${users.isEmpty ? '' : '\nUsers: $users'}\nRecipients: ${item['recipient_count'] ?? '—'} · Queued: ${item['queued'] ?? '—'} · Sent: ${item['sent'] ?? '—'} · Failed/unavailable: ${item['failed'] ?? '—'}",
-                              ),
-                              isThreeLine: true,
-                              trailing:
-                                  item['status'] == 'scheduled' &&
-                                      widget.canEdit
-                                  ? IconButton(
-                                      tooltip: _t(
-                                        context,
-                                        'Cancel schedule',
-                                        'Schedule റദ്ദാക്കുക',
-                                      ),
-                                      icon: const Icon(Icons.cancel_outlined),
-                                      onPressed: () => Navigator.pop(
-                                        context,
-                                        item['id'] as String,
-                                      ),
-                                    )
-                                  : null,
-                            );
-                          },
+                    ),
+                    TextField(
+                      key: const Key('notification_history_search'),
+                      decoration: InputDecoration(
+                        labelText: _t(
+                          context,
+                          'Search messages',
+                          'Messages തിരയുക',
                         ),
-                    ],
-                  ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(_t(context, 'Close', 'അടയ്ക്കുക')),
-            ),
-          ],
+                        prefixIcon: const Icon(Icons.search),
+                      ),
+                      onChanged: (value) => setDialogState(() => query = value),
+                    ),
+                    Wrap(
+                      spacing: 12,
+                      children: [
+                        DropdownButton<String>(
+                          value: channel,
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'all',
+                              child: Text('All channels'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'in_app',
+                              child: Text('In-app'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'push',
+                              child: Text('Push'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'both',
+                              child: Text('Both'),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setDialogState(() => channel = value!),
+                        ),
+                        DropdownButton<String>(
+                          value: status,
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'all',
+                              child: Text('All statuses'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'scheduled',
+                              child: Text('Scheduled'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'sent',
+                              child: Text('Sent'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'failed',
+                              child: Text('Failed'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'cancelled',
+                              child: Text('Cancelled'),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setDialogState(() => status = value!),
+                        ),
+                        TextButton.icon(
+                          onPressed: visible.isEmpty
+                              ? null
+                              : () => exportHistory(visible),
+                          icon: const Icon(Icons.download),
+                          label: Text(_t(context, 'Export CSV', 'CSV export')),
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      child: visible.isEmpty
+                          ? Text(
+                              _t(
+                                context,
+                                items.isEmpty
+                                    ? 'No campaign history yet.'
+                                    : 'No matching notifications.',
+                                'Notifications ഇല്ല.',
+                              ),
+                            )
+                          : ListView(
+                              shrinkWrap: true,
+                              children: [
+                                for (final item in visible)
+                                  Builder(
+                                    builder: (context) {
+                                      final payload = item['payload'] as Map;
+                                      final message =
+                                          (payload['translations'] as Map)['en']
+                                              as Map;
+                                      final details =
+                                          item['recipient_details'] as List? ??
+                                          [];
+                                      final names = <String, String>{
+                                        for (final raw in details)
+                                          (raw as Map)['id'].toString():
+                                              raw['email']?.toString() ??
+                                              raw['id'].toString(),
+                                      };
+                                      final users =
+                                          (payload['users'] as List? ?? [])
+                                              .map(
+                                                (id) =>
+                                                    names[id.toString()] ??
+                                                    id.toString(),
+                                              )
+                                              .join(', ');
+                                      return ListTile(
+                                        title: Text(message['title'] as String),
+                                        subtitle: Text(
+                                          "${message['body']}\n${payload['channel']} · ${payload['audience']} · ${item['status']}\n${item['scheduled_at']}${users.isEmpty ? '' : '\nUsers: $users'}\nRecipients: ${item['recipient_count'] ?? '—'} · Queued: ${item['queued'] ?? '—'} · Sent: ${item['sent'] ?? '—'} · Failed: ${item['failed'] ?? '—'}\nRead: ${item['read_count'] ?? '—'} · Action clicks: ${item['click_count'] ?? '—'}",
+                                        ),
+                                        isThreeLine: true,
+                                        trailing:
+                                            item['status'] == 'scheduled' &&
+                                                widget.canEdit
+                                            ? Wrap(
+                                                children: [
+                                                  if (widget.gateway
+                                                          is NotificationAudienceRulesGateway &&
+                                                      payload['channel'] ==
+                                                          (push
+                                                              ? 'push'
+                                                              : 'in_app'))
+                                                    IconButton(
+                                                      tooltip: 'Edit schedule',
+                                                      icon: const Icon(
+                                                        Icons.edit_outlined,
+                                                      ),
+                                                      onPressed: () =>
+                                                          Navigator.pop(
+                                                            context,
+                                                            {
+                                                              'operation':
+                                                                  'edit',
+                                                              'item': item,
+                                                            },
+                                                          ),
+                                                    ),
+                                                  IconButton(
+                                                    tooltip: _t(
+                                                      context,
+                                                      'Cancel schedule',
+                                                      'Schedule റദ്ദാക്കുക',
+                                                    ),
+                                                    icon: const Icon(
+                                                      Icons.cancel_outlined,
+                                                    ),
+                                                    onPressed: () =>
+                                                        Navigator.pop(context, {
+                                                          'operation': 'cancel',
+                                                          'item': item,
+                                                        }),
+                                                  ),
+                                                ],
+                                              )
+                                            : null,
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(_t(context, 'Close', 'അടയ്ക്കുക')),
+                ),
+              ],
+            );
+          },
         ),
       );
-      if (cancelId != null && mounted) {
-        await advancedGateway.cancelCampaign(cancelId);
-        if (mounted) await showHistory();
+      if (historyChoice != null && mounted) {
+        final item = historyChoice['item'] as Map<String, dynamic>;
+        if (historyChoice['operation'] == 'cancel') {
+          await advancedGateway.cancelCampaign(item['id'] as String);
+          if (mounted) await showHistory();
+        } else if (historyChoice['operation'] == 'edit') {
+          final data = Map<String, dynamic>.from(item['payload'] as Map);
+          final filters = data['filters'] is Map ? data['filters'] as Map : {};
+          final excluded = (filters['exclude'] as List? ?? [])
+              .map((id) => {'id': id, 'email': id})
+              .toList();
+          final at = DateTime.parse(item['scheduled_at'] as String).toLocal();
+          final until = DateTime.tryParse(
+            data['repeat_until'] as String? ?? '',
+          );
+          _restoreSaved({
+            'campaign': data,
+            'selected_users': item['recipient_details'] ?? [],
+            'excluded_users': excluded,
+            'schedule': at.toIso8601String(),
+            'repeat_days':
+                until == null ||
+                    ![7, 30, 90].contains(until.difference(at).inDays)
+                ? 30
+                : until.difference(at).inDays,
+          }, 'draft');
+          setState(() {
+            editingCampaignId = item['id'] as String;
+          });
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -1290,12 +1765,18 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
               ),
             ),
           ),
-        if (advanced ? audience == 'selected' : !allUsers) ...[
+        if (widget.gateway is NotificationAudienceRulesGateway)
+          _audienceRules(),
+        if (advanced || !allUsers) ...[
           const SizedBox(height: 18),
           Text(
             _t(
               context,
-              advanced ? 'FIND USERS (UP TO 100)' : 'FIND A USER',
+              advanced && audience != 'selected'
+                  ? 'FIND USERS TO EXCLUDE'
+                  : advanced
+                  ? 'FIND USERS (UP TO 100)'
+                  : 'FIND A USER',
               'USER-നെ കണ്ടെത്തുക',
             ),
             style: const TextStyle(
@@ -1336,7 +1817,27 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
               ),
             ],
           ),
-          if (advanced && selectedUsers.isNotEmpty) ...[
+          if (advanced &&
+              audience != 'selected' &&
+              excludedUsers.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final user in excludedUsers.values)
+                  InputChip(
+                    label: Text('Excluded: ${user['email']}'),
+                    onDeleted: sending || !widget.canEdit
+                        ? null
+                        : () =>
+                              setState(() => excludedUsers.remove(user['id'])),
+                  ),
+              ],
+            ),
+          ],
+          if (advanced &&
+              audience == 'selected' &&
+              selectedUsers.isNotEmpty) ...[
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -1393,11 +1894,15 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
               type: MaterialType.transparency,
               child: ListTile(
                 selected: advanced
-                    ? selectedUsers.containsKey(user['id'])
+                    ? (audience == 'selected' ? selectedUsers : excludedUsers)
+                          .containsKey(user['id'])
                     : selected?['id'] == user['id'],
                 leading: Icon(
                   (advanced
-                          ? selectedUsers.containsKey(user['id'])
+                          ? (audience == 'selected'
+                                    ? selectedUsers
+                                    : excludedUsers)
+                                .containsKey(user['id'])
                           : selected?['id'] == user['id'])
                       ? Icons.radio_button_checked
                       : Icons.radio_button_off,
@@ -1408,10 +1913,13 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
                     : () => setState(() {
                         if (advanced) {
                           final id = user['id'] as String;
-                          if (selectedUsers.containsKey(id)) {
-                            selectedUsers.remove(id);
-                          } else if (selectedUsers.length < 100) {
-                            selectedUsers[id] = user;
+                          final selection = audience == 'selected'
+                              ? selectedUsers
+                              : excludedUsers;
+                          if (selection.containsKey(id)) {
+                            selection.remove(id);
+                          } else if (selection.length < 100) {
+                            selection[id] = user;
                           }
                           selected = selectedUsers.values.firstOrNull;
                         } else {
@@ -1450,12 +1958,101 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     ),
   );
 
+  Widget _audienceRules() => Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: Material(
+      type: MaterialType.transparency,
+      child: ExpansionTile(
+        title: Text(
+          _t(context, 'Advanced audience filters', 'Advanced audience filters'),
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        children: [
+          DropdownButtonFormField<String>(
+            key: ValueKey('language_filter_$filterLanguage'),
+            initialValue: filterLanguage,
+            decoration: const InputDecoration(labelText: 'User language'),
+            items: const [
+              DropdownMenuItem(value: 'any', child: Text('Any language')),
+              DropdownMenuItem(value: 'en', child: Text('English')),
+              DropdownMenuItem(value: 'ml', child: Text('Malayalam')),
+              DropdownMenuItem(value: 'hi', child: Text('Hindi')),
+              DropdownMenuItem(value: 'ta', child: Text('Tamil')),
+              DropdownMenuItem(value: 'ar', child: Text('Arabic')),
+            ],
+            onChanged: !widget.canEdit || sending
+                ? null
+                : (value) => setState(() => filterLanguage = value!),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            key: ValueKey('active_days_$activeDays'),
+            initialValue: activeDays,
+            decoration: const InputDecoration(labelText: 'Last sign-in'),
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('Any time')),
+              DropdownMenuItem(value: 7, child: Text('Last 7 days')),
+              DropdownMenuItem(value: 30, child: Text('Last 30 days')),
+              DropdownMenuItem(value: 90, child: Text('Last 90 days')),
+            ],
+            onChanged: !widget.canEdit || sending
+                ? null
+                : (v) => setState(() => activeDays = v!),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            key: ValueKey('joined_days_$joinedDays'),
+            initialValue: joinedDays,
+            decoration: const InputDecoration(labelText: 'Joined'),
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('Any time')),
+              DropdownMenuItem(value: 7, child: Text('Last 7 days')),
+              DropdownMenuItem(value: 30, child: Text('Last 30 days')),
+              DropdownMenuItem(value: 90, child: Text('Last 90 days')),
+            ],
+            onChanged: !widget.canEdit || sending
+                ? null
+                : (v) => setState(() => joinedDays = v!),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<int>(
+            key: ValueKey('daily_limit_$dailyLimit'),
+            initialValue: dailyLimit,
+            decoration: const InputDecoration(
+              labelText: 'Maximum admin messages per user per UTC day',
+            ),
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('No limit')),
+              DropdownMenuItem(value: 1, child: Text('1 per day')),
+              DropdownMenuItem(value: 2, child: Text('2 per day')),
+              DropdownMenuItem(value: 3, child: Text('3 per day')),
+              DropdownMenuItem(value: 5, child: Text('5 per day')),
+            ],
+            onChanged: !widget.canEdit || sending
+                ? null
+                : (v) => setState(() => dailyLimit = v!),
+          ),
+          Material(
+            type: MaterialType.transparency,
+            child: SwitchListTile(
+              title: const Text('Only users with push-enabled devices'),
+              value: pushEnabledOnly,
+              onChanged: !widget.canEdit || sending
+                  ? null
+                  : (v) => setState(() => pushEnabledOnly = v),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
   Widget _messageCard() => _section(
     number: '02',
     title: _t(context, 'Compose message', 'സന്ദേശം തയ്യാറാക്കുക'),
     subtitle: _t(
       context,
-      'Write a clear message for your audience.',
+      'Use {{name}} to insert each user’s name.',
       'സ്വീകർത്താക്കൾക്കായി ഒരു സന്ദേശം എഴുതുക.',
     ),
     child: Column(
@@ -1708,6 +2305,87 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
             ? null
             : (value) => setState(() => action = value!),
       ),
+      if ((action == 'tasks' || action == 'campaigns') &&
+          widget.gateway is NotificationMediaGateway) ...[
+        const SizedBox(height: 12),
+        TextField(
+          controller: actionTarget,
+          enabled: widget.canEdit && !sending,
+          decoration: const InputDecoration(
+            labelText: 'Specific campaign ID (optional)',
+            helperText: 'Opens this task or your campaign when available.',
+          ),
+        ),
+      ],
+      if (widget.gateway is NotificationMediaGateway) ...[
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: !widget.canEdit || sending
+                  ? null
+                  : chooseNotificationImage,
+              icon: const Icon(Icons.image_outlined),
+              label: Text(imagePath == null ? 'Upload image' : 'Replace image'),
+            ),
+            if (imagePath != null)
+              TextButton(
+                onPressed: sending
+                    ? null
+                    : () => setState(() => imagePath = null),
+                child: const Text('Remove image'),
+              ),
+          ],
+        ),
+        if (imagePath != null)
+          const Text(
+            'Image attached (public link).',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
+      ],
+      if (widget.gateway is NotificationAudienceRulesGateway) ...[
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          key: ValueKey('recurrence_$recurrence'),
+          initialValue: recurrence,
+          decoration: const InputDecoration(labelText: 'Repeat'),
+          items: const [
+            DropdownMenuItem(value: 'none', child: Text('One time')),
+            DropdownMenuItem(value: 'daily', child: Text('Daily')),
+            DropdownMenuItem(value: 'weekly', child: Text('Weekly')),
+          ],
+          onChanged: !widget.canEdit || sending
+              ? null
+              : (v) => setState(() => recurrence = v!),
+        ),
+        if (recurrence != 'none')
+          DropdownButtonFormField<int>(
+            key: ValueKey('repeat_days_$repeatDays'),
+            initialValue: repeatDays,
+            decoration: const InputDecoration(labelText: 'Repeat for'),
+            items: const [
+              DropdownMenuItem(value: 7, child: Text('7 days')),
+              DropdownMenuItem(value: 30, child: Text('30 days')),
+              DropdownMenuItem(value: 90, child: Text('90 days')),
+            ],
+            onChanged: !widget.canEdit || sending
+                ? null
+                : (v) => setState(() => repeatDays = v!),
+          ),
+        if (recurrence != 'none')
+          const Text(
+            'Repeat times use a fixed UTC interval.',
+            style: TextStyle(color: _muted, fontSize: 11),
+          ),
+      ],
+      if (editingCampaignId != null)
+        TextButton(
+          onPressed: sending
+              ? null
+              : () => setState(() => editingCampaignId = null),
+          child: const Text('Cancel editing'),
+        ),
       const SizedBox(height: 12),
       Wrap(
         spacing: 8,
@@ -1722,7 +2400,7 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
                   : '${_t(context, 'Scheduled', 'Scheduled')}: ${MaterialLocalizations.of(context).formatShortDate(scheduledAt!)} ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(scheduledAt!))}',
             ),
           ),
-          if (scheduledAt != null)
+          if (scheduledAt != null && editingCampaignId == null)
             TextButton(
               onPressed: sending
                   ? null
@@ -1745,6 +2423,22 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
         style: const TextStyle(color: _muted, fontSize: 11),
       ),
       const SizedBox(height: 12),
+      Material(
+        type: MaterialType.transparency,
+        child: SwitchListTile(
+          title: Text(
+            _t(
+              context,
+              'Share saved template with other editors',
+              'Template മറ്റു editors-മായി പങ്കിടുക',
+            ),
+          ),
+          value: shareTemplate,
+          onChanged: !widget.canEdit || sending
+              ? null
+              : (value) => setState(() => shareTemplate = value),
+        ),
+      ),
       Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -1821,12 +2515,27 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
         Text(
           _t(
             context,
-            'A simple preview of your message.',
+            'Preview uses Alex as a sample name.',
             'നിങ്ങളുടെ സന്ദേശത്തിന്റെ preview.',
           ),
           style: const TextStyle(color: Color(0xffc4bddc), fontSize: 12),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 14),
+        if (advanced)
+          DropdownButton<String>(
+            value: previewLanguage,
+            dropdownColor: const Color(0xff27204d),
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+            items: const [
+              DropdownMenuItem(value: 'en', child: Text('English')),
+              DropdownMenuItem(value: 'ml', child: Text('Malayalam')),
+              DropdownMenuItem(value: 'hi', child: Text('Hindi')),
+              DropdownMenuItem(value: 'ta', child: Text('Tamil')),
+              DropdownMenuItem(value: 'ar', child: Text('Arabic')),
+            ],
+            onChanged: (value) => setState(() => previewLanguage = value!),
+          ),
+        const SizedBox(height: 6),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -1867,13 +2576,26 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      title.text.trim().isEmpty
+                      (previewLanguage == 'en' ||
+                                      translations[previewLanguage]![0].text
+                                          .trim()
+                                          .isEmpty
+                                  ? title.text
+                                  : translations[previewLanguage]![0].text)
+                              .trim()
+                              .isEmpty
                           ? _t(
                               context,
                               'Your title goes here',
                               'Title ഇവിടെ കാണാം',
                             )
-                          : title.text,
+                          : (previewLanguage == 'en' ||
+                                        translations[previewLanguage]![0].text
+                                            .trim()
+                                            .isEmpty
+                                    ? title.text
+                                    : translations[previewLanguage]![0].text)
+                                .replaceAll('{{name}}', 'Alex'),
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -1884,13 +2606,26 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      body.text.trim().isEmpty
+                      (previewLanguage == 'en' ||
+                                      translations[previewLanguage]![1].text
+                                          .trim()
+                                          .isEmpty
+                                  ? body.text
+                                  : translations[previewLanguage]![1].text)
+                              .trim()
+                              .isEmpty
                           ? _t(
                               context,
                               'Your message will appear here.',
                               'Message ഇവിടെ കാണാം.',
                             )
-                          : body.text,
+                          : (previewLanguage == 'en' ||
+                                        translations[previewLanguage]![1].text
+                                            .trim()
+                                            .isEmpty
+                                    ? body.text
+                                    : translations[previewLanguage]![1].text)
+                                .replaceAll('{{name}}', 'Alex'),
                       maxLines: 5,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -1905,6 +2640,22 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
             ],
           ),
         ),
+        if (imagePath != null &&
+            widget.gateway is NotificationMediaGateway) ...[
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.network(
+              (widget.gateway as NotificationMediaGateway).notificationImageUrl(
+                imagePath!,
+              ),
+              height: 100,
+              width: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+        ],
         const SizedBox(height: 18),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,

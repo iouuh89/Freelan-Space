@@ -1,14 +1,20 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:growth_circle/admin_notifications.dart';
 
 class CampaignGateway
-    implements AdminNotificationGateway, AdvancedAdminNotificationGateway {
+    implements
+        AdminNotificationGateway,
+        AdvancedAdminNotificationGateway,
+        NotificationAudienceRulesGateway,
+        NotificationMediaGateway {
   final calls = <Map<String, dynamic>>[];
   final saved = <Map<String, dynamic>>[];
   bool fail = false;
   final historyItems = <Map<String, dynamic>>[];
-  String? cancelled;
+  String? cancelled, replaced;
   @override
   Future<List<Map<String, dynamic>>> search(String query, int offset) async => [
     {
@@ -41,6 +47,30 @@ class CampaignGateway
     'users_with_devices': users.length,
     'devices': users.length,
   };
+  @override
+  Future<Map<String, dynamic>> audienceStatsWithRules(
+    Map<String, dynamic> payload,
+  ) async => {
+    'users': (payload['users'] as List).length,
+    'users_with_devices': 1,
+    'devices': 1,
+  };
+  @override
+  Future<Map<String, dynamic>> replaceScheduled(
+    String id,
+    String requestId,
+    Map<String, dynamic> payload,
+    DateTime schedule,
+  ) async {
+    replaced = id;
+    return submitCampaign(requestId, payload, schedule);
+  }
+
+  @override
+  Future<String> uploadNotificationImage(Uint8List bytes, String mime) async =>
+      '00000000-0000-4000-8000-000000000001.png';
+  @override
+  String notificationImageUrl(String path) => 'https://example.test/$path';
   @override
   Future<Map<String, dynamic>> submitCampaign(
     String requestId,
@@ -94,6 +124,23 @@ Future<void> mainSend(WidgetTester tester) async {
 }
 
 void main() {
+  test('CSV quotes text and prevents spreadsheet formulas', () {
+    final csv = notificationHistoryCsv([
+      {
+        'payload': {
+          'channel': 'in_app',
+          'audience': 'all',
+          'translations': {
+            'en': {'title': '=1+1', 'body': 'A, "quoted"'},
+          },
+        },
+        'status': 'sent',
+      },
+    ]);
+    expect(csv, contains('"\'=1+1"'));
+    expect(csv, contains('"A, ""quoted"""'));
+  });
+
   testWidgets(
     'multiple recipients, translations and action reach the campaign and retry unchanged',
     (tester) async {
@@ -108,10 +155,12 @@ void main() {
           ),
         ),
       );
+      await visible(tester, find.byKey(const Key('notification_user_search')));
       await tester.enterText(
         find.byKey(const Key('notification_user_search')),
         'Bob',
       );
+      await visible(tester, find.byTooltip('Search'));
       await tester.tap(find.byTooltip('Search'));
       await tester.pumpAndSettle();
       await visible(tester, find.widgetWithText(ListTile, 'Bob'));
@@ -240,6 +289,106 @@ void main() {
       expect(find.text('No campaign history yet.'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'history search filters titles and scheduled items can be edited',
+    (tester) async {
+      final api = CampaignGateway()
+        ..historyItems.addAll([
+          {
+            'id': 'edit-1',
+            'status': 'scheduled',
+            'scheduled_at': DateTime.now()
+                .add(const Duration(days: 2))
+                .toUtc()
+                .toIso8601String(),
+            'recipient_count': null,
+            'queued': 0,
+            'sent': 0,
+            'failed': 0,
+            'recipient_details': [
+              {'id': 'a', 'email': 'alice@example.test'},
+            ],
+            'payload': {
+              'channel': 'in_app',
+              'audience': 'selected',
+              'users': ['a'],
+              'action': '',
+              'translations': {
+                'en': {'title': 'Scheduled news', 'body': 'Details'},
+              },
+            },
+          },
+          {
+            'id': 'other',
+            'status': 'sent',
+            'scheduled_at': '2026-12-01',
+            'payload': {
+              'channel': 'push',
+              'audience': 'all',
+              'users': [],
+              'translations': {
+                'en': {'title': 'Another', 'body': 'Other'},
+              },
+            },
+          },
+        ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AdminSendNotificationPage(gateway: api, canEdit: true),
+        ),
+      );
+      await tester.tap(find.text('Notification history & delivery'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('notification_history_search')),
+        'Scheduled',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Another'), findsNothing);
+      await tester.tap(find.byTooltip('Edit schedule'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('notification_title')))
+            .controller!
+            .text,
+        'Scheduled news',
+      );
+      await visible(tester, find.byKey(const Key('submit_notification')));
+      await tester.tap(find.byKey(const Key('submit_notification')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Schedule').last);
+      await tester.pumpAndSettle();
+      expect(api.replaced, 'edit-1');
+    },
+  );
+
+  testWidgets('recurring message requires a selected schedule', (tester) async {
+    final api = CampaignGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminSendNotificationPage(
+          gateway: api,
+          canEdit: true,
+          initialRecipient: const {'id': 'a', 'email': 'alice@example.test'},
+        ),
+      ),
+    );
+    await visible(tester, find.byKey(const ValueKey('recurrence_none')));
+    await tester.tap(find.byKey(const ValueKey('recurrence_none')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Daily').last);
+    await tester.pumpAndSettle();
+    await visible(tester, find.byKey(const Key('submit_notification')));
+    await tester.tap(find.byKey(const Key('submit_notification')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Choose a schedule before setting a recurrence.'),
+      findsOneWidget,
+    );
+    expect(api.calls, isEmpty);
+  });
 
   testWidgets('draft saves and restores the message', (tester) async {
     final api = CampaignGateway();
