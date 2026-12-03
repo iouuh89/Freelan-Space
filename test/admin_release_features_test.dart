@@ -24,7 +24,8 @@ void main() {
         'test',
         authOptions: const AuthClientOptions(autoRefreshToken: false),
         httpClient: MockClient((request) async {
-          final rows = request.url.path.endsWith('/admin_release_history_search')
+          final rows =
+              request.url.path.endsWith('/admin_release_history_search')
               ? [
                   {
                     'id': 'r1',
@@ -197,6 +198,7 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('notification_template')),
       );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('notification_template')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('App update').last);

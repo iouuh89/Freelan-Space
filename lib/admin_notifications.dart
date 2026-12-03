@@ -22,7 +22,30 @@ abstract class AdminNotificationGateway {
   });
 }
 
-class SupabaseAdminNotificationGateway implements AdminNotificationGateway {
+abstract class AdvancedAdminNotificationGateway {
+  Future<Map<String, dynamic>> audienceStats(
+    String audience,
+    List<String> users,
+  );
+  Future<Map<String, dynamic>> submitCampaign(
+    String requestId,
+    Map<String, dynamic> payload,
+    DateTime? schedule,
+  );
+  Future<List<Map<String, dynamic>>> history();
+  Future<void> cancelCampaign(String id);
+  Future<List<Map<String, dynamic>>> savedItems(String kind);
+  Future<void> saveItem(
+    String? id,
+    String kind,
+    String name,
+    Map<String, dynamic> payload,
+  );
+  Future<void> deleteItem(String id);
+}
+
+class SupabaseAdminNotificationGateway
+    implements AdminNotificationGateway, AdvancedAdminNotificationGateway {
   const SupabaseAdminNotificationGateway(this.client);
   final SupabaseClient client;
   @override
@@ -58,6 +81,72 @@ class SupabaseAdminNotificationGateway implements AdminNotificationGateway {
       'p_push': push,
     },
   ) as int;
+  @override
+  Future<Map<String, dynamic>> audienceStats(
+    String audience,
+    List<String> users,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'admin_notification_audience_stats',
+      params: {'p_audience': audience, 'p_users': users},
+    ) as Map,
+  );
+  @override
+  Future<Map<String, dynamic>> submitCampaign(
+    String requestId,
+    Map<String, dynamic> payload,
+    DateTime? schedule,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'admin_submit_notification_campaign',
+      params: {
+        'p_request_id': requestId,
+        'p_payload': payload,
+        'p_scheduled_at': schedule?.toUtc().toIso8601String(),
+      },
+    ) as Map,
+  );
+  @override
+  Future<List<Map<String, dynamic>>> history() async =>
+      (await client.rpc('admin_notification_campaign_history') as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+  @override
+  Future<void> cancelCampaign(String id) async {
+    await client.rpc(
+      'admin_cancel_notification_campaign',
+      params: {'p_id': id},
+    );
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> savedItems(String kind) async =>
+      (await client.rpc(
+        'admin_notification_saved_items',
+        params: {'p_kind': kind},
+      ) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  @override
+  Future<void> saveItem(
+    String? id,
+    String kind,
+    String name,
+    Map<String, dynamic> payload,
+  ) async {
+    await client.rpc(
+      'admin_save_notification_item',
+      params: {
+        'p_id': id,
+        'p_kind': kind,
+        'p_name': name,
+        'p_payload': payload,
+      },
+    );
+  }
+
+  @override
+  Future<void> deleteItem(String id) async {
+    await client.rpc('admin_delete_notification_item', params: {'p_id': id});
+  }
 }
 
 String _requestId() {
@@ -102,16 +191,22 @@ const adminMessageTemplates = [
   ),
 ];
 
+enum AdminNotificationChannel { inApp, push }
+
 class AdminSendNotificationPage extends StatefulWidget {
   const AdminSendNotificationPage({
     super.key,
     required this.gateway,
     required this.canEdit,
     this.initialRecipient,
+    this.channel = AdminNotificationChannel.inApp,
+    this.onChannelChanged,
   });
   final AdminNotificationGateway gateway;
   final bool canEdit;
   final Map<String, dynamic>? initialRecipient;
+  final AdminNotificationChannel channel;
+  final ValueChanged<AdminNotificationChannel>? onChannelChanged;
   @override
   State<AdminSendNotificationPage> createState() =>
       _AdminSendNotificationPageState();
@@ -122,23 +217,46 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
       title = TextEditingController(),
       body = TextEditingController();
   bool allUsers = false, loading = false, sending = false;
-  bool inApp = true, push = true;
+  bool get inApp => widget.channel == AdminNotificationChannel.inApp;
+  bool get push => widget.channel == AdminNotificationChannel.push;
   int offset = 0;
   AdminMessageTemplate? messageTemplate;
   String search = '';
   List<Map<String, dynamic>> users = [];
   Map<String, dynamic>? selected;
   String? error, requestId, lastPayload;
+  bool get advanced => widget.gateway is AdvancedAdminNotificationGateway;
+  AdvancedAdminNotificationGateway get advancedGateway =>
+      widget.gateway as AdvancedAdminNotificationGateway;
+  String audience = 'selected', action = '';
+  DateTime? scheduledAt;
+  final selectedUsers = <String, Map<String, dynamic>>{};
+  final translations = <String, List<TextEditingController>>{
+    for (final code in ['ml', 'hi', 'ta', 'ar'])
+      code: [TextEditingController(), TextEditingController()],
+  };
   @override
   void initState() {
     super.initState();
+    title.addListener(_refreshPreview);
+    body.addListener(_refreshPreview);
     selected = widget.initialRecipient == null
         ? null
         : Map.of(widget.initialRecipient!);
+    if (selected != null) selectedUsers[selected!['id'] as String] = selected!;
+  }
+
+  void _refreshPreview() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    for (final pair in translations.values) {
+      for (final controller in pair) {
+        controller.dispose();
+      }
+    }
     query.dispose();
     title.dispose();
     body.dispose();
@@ -152,7 +270,7 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
       error = null;
       if (newSearch) {
         search = query.text.trim();
-        selected = null;
+        if (!advanced) selected = null;
       }
     });
     try {
@@ -179,6 +297,10 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
   }
 
   Future<void> send() async {
+    if (advanced) {
+      await sendAdvanced();
+      return;
+    }
     final heading = title.text.trim(), message = body.text.trim();
     if ((!inApp && !push) ||
         !widget.canEdit ||
@@ -290,7 +412,9 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
         setState(
           () => error = _t(
             context,
-            'Could not confirm sending. Check that recipients enabled push, then retry without changing the message.',
+            push
+                ? 'Could not confirm sending. Check that recipients enabled push, then retry without changing the message.'
+                : 'Could not confirm sending. Retry without changing the message.',
             'അയച്ചത് സ്ഥിരീകരിക്കാനായില്ല. Message മാറ്റാതെ വീണ്ടും ശ്രമിക്കുക.',
           ),
         );
@@ -300,206 +424,1654 @@ class _AdminSendNotificationPageState extends State<AdminSendNotificationPage> {
     }
   }
 
+  Map<String, dynamic> _campaignPayload({Map<String, dynamic>? testUser}) => {
+    'channel': push ? 'push' : 'in_app',
+    'audience': testUser == null ? audience : 'selected',
+    'users': testUser == null ? selectedUsers.keys.toList() : [testUser['id']],
+    'action': action,
+    'translations': {
+      'en': {'title': title.text.trim(), 'body': body.text.trim()},
+      for (final entry in translations.entries)
+        if (entry.value.any((c) => c.text.trim().isNotEmpty))
+          entry.key: {
+            'title': entry.value[0].text.trim(),
+            'body': entry.value[1].text.trim(),
+          },
+    },
+  };
+
+  Map<String, dynamic> _savedPayload(String kind) => {
+    'campaign': _campaignPayload(),
+    if (kind == 'draft') 'selected_users': selectedUsers.values.toList(),
+    if (kind == 'draft') 'schedule': scheduledAt?.toIso8601String(),
+  };
+
+  void _restoreSaved(Map<String, dynamic> saved, String kind) {
+    final data = Map<String, dynamic>.from(saved['campaign'] as Map);
+    final content = Map<String, dynamic>.from(data['translations'] as Map);
+    final english = Map<String, dynamic>.from(content['en'] as Map);
+    setState(() {
+      title.text = english['title'] as String? ?? '';
+      body.text = english['body'] as String? ?? '';
+      for (final entry in translations.entries) {
+        final value = content[entry.key];
+        final pair = value is Map ? value : {};
+        entry.value[0].text = pair['title'] as String? ?? '';
+        entry.value[1].text = pair['body'] as String? ?? '';
+      }
+      action = data['action'] as String? ?? '';
+      if (kind == 'draft') {
+        audience = data['audience'] as String? ?? 'selected';
+        selectedUsers.clear();
+        for (final raw in (saved['selected_users'] as List? ?? [])) {
+          final user = Map<String, dynamic>.from(raw as Map);
+          selectedUsers[user['id'] as String] = user;
+        }
+        selected = selectedUsers.values.firstOrNull;
+        scheduledAt = DateTime.tryParse(saved['schedule'] as String? ?? '');
+      }
+      error = null;
+    });
+  }
+
+  Future<void> sendAdvanced({Map<String, dynamic>? testUser}) async {
+    final payload = _campaignPayload(testUser: testUser);
+    final messages = payload['translations'] as Map<String, dynamic>;
+    if (!widget.canEdit ||
+        (payload['audience'] == 'selected' &&
+            (payload['users'] as List).isEmpty) ||
+        messages.values.any((value) {
+          final pair = value as Map;
+          final heading = pair['title'] as String,
+              message = pair['body'] as String;
+          return heading.isEmpty ||
+              message.isEmpty ||
+              heading.runes.length > 80 ||
+              message.runes.length > 500 ||
+              RegExp(r'\[[^\]]+\]').hasMatch('$heading $message');
+        })) {
+      setState(
+        () => error = _t(
+          context,
+          'Choose recipients and complete the title and message in each entered language. Replace any [placeholders].',
+          'Recipients തിരഞ്ഞെടുത്ത് ഓരോ ഭാഷയിലും title, message എന്നിവ പൂരിപ്പിക്കുക.',
+        ),
+      );
+      return;
+    }
+    final schedule = testUser == null ? scheduledAt : null;
+    final identity = jsonEncode([payload, schedule?.toUtc().toIso8601String()]);
+    final retry = requestId != null && lastPayload == identity;
+    if (!retry && schedule != null && !schedule.isAfter(DateTime.now())) {
+      setState(
+        () => error = _t(
+          context,
+          'Choose a future date and time.',
+          'ഭാവിയിലെ തീയതിയും സമയവും തിരഞ്ഞെടുക്കുക.',
+        ),
+      );
+      return;
+    }
+    var detail = _t(
+      context,
+      'Retry the same request. Check history if the result is uncertain.',
+      'അതേ request വീണ്ടും ശ്രമിക്കുക.',
+    );
+    if (!retry) {
+      setState(() {
+        sending = true;
+        error = null;
+      });
+      Map<String, dynamic> stats;
+      try {
+        stats = await advancedGateway.audienceStats(
+          payload['audience'] as String,
+          (payload['users'] as List).cast<String>(),
+        );
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            sending = false;
+            error = _t(
+              context,
+              'Could not check the audience. Try again.',
+              'Recipients പരിശോധിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക.',
+            );
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() => sending = false);
+      if (push && schedule == null && (stats['devices'] as num? ?? 0) == 0) {
+        setState(
+          () => error = _t(
+            context,
+            'No push-enabled devices for this audience.',
+            'ഈ audience-ൽ push enable ചെയ്ത devices ഇല്ല.',
+          ),
+        );
+        return;
+      }
+      final audienceDescription = testUser != null
+          ? testUser['email'].toString()
+          : audience == 'selected'
+          ? selectedUsers.values
+                    .take(3)
+                    .map((user) => user['email'].toString())
+                    .join(', ') +
+                (selectedUsers.length > 3
+                    ? ' +${selectedUsers.length - 3}'
+                    : '')
+          : {
+              'all': 'All eligible users',
+              'active': 'Active in the last 30 days',
+              'new': 'Joined in the last 30 days',
+            }[audience]!;
+      detail =
+          '$audienceDescription\n${stats['users']} ${_t(context, 'eligible users', 'യോഗ്യരായ users')}${push ? '\n${stats['users_with_devices']} users · ${stats['devices']} ${_t(context, 'registered devices', 'registered devices')}' : ''}${schedule == null ? '' : '\n${_t(context, 'Scheduled for', 'Scheduled സമയം')}: ${schedule.toLocal()}\n${_t(context, 'Audience is evaluated at send time.', 'അയയ്ക്കുന്ന സമയത്താണ് audience പരിശോധിക്കുന്നത്.')}'}';
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          testUser != null
+              ? _t(context, 'Send test?', 'Test അയയ്ക്കണോ?')
+              : schedule == null
+              ? _t(context, 'Send notification?', 'Notification അയയ്ക്കണോ?')
+              : _t(context, 'Schedule notification?', 'Schedule ചെയ്യണോ?'),
+        ),
+        content: Text(detail),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(_t(context, 'Cancel', 'റദ്ദാക്കുക')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              schedule == null
+                  ? _t(context, 'Send', 'അയയ്ക്കുക')
+                  : _t(context, 'Schedule', 'Schedule'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || sending) return;
+    if (lastPayload != identity) {
+      lastPayload = identity;
+      requestId = _requestId();
+    }
+    setState(() {
+      sending = true;
+      error = null;
+    });
+    try {
+      final result = await advancedGateway.submitCampaign(
+        requestId!,
+        payload,
+        schedule,
+      );
+      if (!mounted) return;
+      setState(() {
+        requestId = null;
+        lastPayload = null;
+        if (testUser == null) {
+          title.clear();
+          body.clear();
+          for (final pair in translations.values) {
+            for (final controller in pair) {
+              controller.clear();
+            }
+          }
+          scheduledAt = null;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result['status'] == 'sent'
+                ? _t(
+                    context,
+                    'Queued for ${result['recipients']} users.',
+                    '${result['recipients']} users-ന് തയ്യാറാക്കി.',
+                  )
+                : result['status'] == 'scheduled'
+                ? _t(
+                    context,
+                    'Notification scheduled.',
+                    'Notification schedule ചെയ്തു.',
+                  )
+                : _t(
+                    context,
+                    'The scheduled notification was ${result['status']}. Check history.',
+                    'Scheduled notification status history-ൽ പരിശോധിക്കുക.',
+                  ),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Could not confirm the request. Retry without changing it. Scheduling requires pg_cron.',
+            'Request സ്ഥിരീകരിക്കാനായില്ല. മാറ്റാതെ വീണ്ടും ശ്രമിക്കുക.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> chooseSchedule() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate:
+          scheduledAt != null &&
+              scheduledAt!.isAfter(now) &&
+              scheduledAt!.isBefore(now.add(const Duration(days: 365)))
+          ? scheduledAt!
+          : now,
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(scheduledAt ?? now),
+    );
+    if (time != null && mounted) {
+      setState(
+        () => scheduledAt = DateTime(
+          date.year,
+          date.month,
+          date.day,
+          time.hour,
+          time.minute,
+        ),
+      );
+    }
+  }
+
+  Future<void> chooseTestUser() async {
+    final searchController = TextEditingController();
+    var results = <Map<String, dynamic>>[];
+    var busy = false;
+    var failed = false;
+    final route = DialogRoute<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(
+            _t(
+              context,
+              'Choose a test recipient',
+              'Test recipient തിരഞ്ഞെടുക്കുക',
+            ),
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: searchController,
+                        maxLength: 100,
+                        decoration: const InputDecoration(
+                          labelText: 'Name, email or user ID',
+                          counterText: '',
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.search),
+                      tooltip: 'Search test recipient',
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              setDialogState(() {
+                                busy = true;
+                                failed = false;
+                              });
+                              try {
+                                final found = await widget.gateway.search(
+                                  searchController.text.trim(),
+                                  0,
+                                );
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => results = found);
+                                }
+                              } catch (_) {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => failed = true);
+                                }
+                              } finally {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => busy = false);
+                                }
+                              }
+                            },
+                    ),
+                  ],
+                ),
+                if (busy) const LinearProgressIndicator(),
+                if (failed)
+                  Text(
+                    _t(
+                      context,
+                      'Search failed. Try again.',
+                      'തിരയൽ പരാജയപ്പെട്ടു. വീണ്ടും ശ്രമിക്കുക.',
+                    ),
+                  ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in results)
+                        ListTile(
+                          title: Text(
+                            item['display_name']?.toString().isNotEmpty == true
+                                ? item['display_name'].toString()
+                                : item['email'].toString(),
+                          ),
+                          subtitle: Text(item['email'].toString()),
+                          onTap: () => Navigator.pop(dialogContext, item),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(_t(context, 'Cancel', 'റദ്ദാക്കുക')),
+            ),
+          ],
+        ),
+      ),
+    );
+    final user = await Navigator.of(context, rootNavigator: true).push(route);
+    await route.completed;
+    searchController.dispose();
+    if (user != null && mounted) await sendAdvanced(testUser: user);
+  }
+
+  Future<void> saveItem(String kind, {Map<String, dynamic>? existing}) async {
+    final name = TextEditingController(
+      text: existing?['name'] as String? ?? '',
+    );
+    final route = DialogRoute<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          existing == null
+              ? _t(context, 'Save $kind', '$kind save ചെയ്യുക')
+              : _t(context, 'Update $kind', '$kind update ചെയ്യുക'),
+        ),
+        content: TextField(
+          controller: name,
+          maxLength: 80,
+          decoration: InputDecoration(labelText: _t(context, 'Name', 'പേര്')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(_t(context, 'Cancel', 'റദ്ദാക്കുക')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, name.text.trim()),
+            child: Text(_t(context, 'Save', 'Save')),
+          ),
+        ],
+      ),
+    );
+    final chosen = await Navigator.of(context, rootNavigator: true).push(route);
+    await route.completed;
+    name.dispose();
+    if (chosen == null || chosen.isEmpty || !mounted) return;
+    try {
+      await advancedGateway.saveItem(
+        existing?['id'] as String?,
+        kind,
+        chosen,
+        _savedPayload(kind),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_t(context, 'Saved.', 'Save ചെയ്തു.'))),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Could not save. Try again.',
+            'Save ചെയ്യാനായില്ല.',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> showSaved(String kind) async {
+    try {
+      final allItems = await advancedGateway.savedItems(kind);
+      final items = kind == 'draft'
+          ? allItems
+                .where(
+                  (item) =>
+                      ((item['payload'] as Map)['campaign']
+                          as Map)['channel'] ==
+                      (push ? 'push' : 'in_app'),
+                )
+                .toList()
+          : allItems;
+      if (!mounted) return;
+      final choice = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            kind == 'draft'
+                ? _t(context, 'Saved drafts', 'Saved drafts')
+                : _t(context, 'Saved templates', 'Saved templates'),
+          ),
+          content: SizedBox(
+            width: 520,
+            child: items.isEmpty
+                ? Text(_t(context, 'No saved items yet.', 'Saved items ഇല്ല.'))
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in items)
+                        ListTile(
+                          title: Text(item['name'] as String),
+                          onTap: () => Navigator.pop(context, {
+                            'operation': 'load',
+                            'item': item,
+                          }),
+                          trailing: Wrap(
+                            children: [
+                              IconButton(
+                                tooltip: _t(
+                                  context,
+                                  'Replace with current',
+                                  'നിലവിലെ message save ചെയ്യുക',
+                                ),
+                                onPressed: () => Navigator.pop(context, {
+                                  'operation': 'replace',
+                                  'item': item,
+                                }),
+                                icon: const Icon(Icons.save_outlined),
+                              ),
+                              IconButton(
+                                tooltip: _t(context, 'Delete', 'Delete'),
+                                onPressed: () => Navigator.pop(context, {
+                                  'operation': 'delete',
+                                  'item': item,
+                                }),
+                                icon: const Icon(Icons.delete_outline),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(_t(context, 'Close', 'അടയ്ക്കുക')),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      final item = choice['item'] as Map<String, dynamic>;
+      if (choice['operation'] == 'load') {
+        _restoreSaved(Map<String, dynamic>.from(item['payload'] as Map), kind);
+      }
+      if (choice['operation'] == 'replace') {
+        await saveItem(kind, existing: item);
+      }
+      if (choice['operation'] == 'delete') {
+        await advancedGateway.deleteItem(item['id'] as String);
+        if (mounted) await showSaved(kind);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Could not load saved items.',
+            'Saved items ലഭ്യമല്ല.',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> showHistory() async {
+    try {
+      final items = await advancedGateway.history();
+      if (!mounted) return;
+      final cancelId = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            _t(context, 'Notification history', 'Notification history'),
+          ),
+          content: SizedBox(
+            width: 620,
+            child: items.isEmpty
+                ? Text(_t(context, 'No campaign history yet.', 'History ഇല്ല.'))
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      const Text(
+                        'Push counts are device jobs. Sent means accepted by the provider, not displayed.',
+                      ),
+                      for (final item in items)
+                        Builder(
+                          builder: (context) {
+                            final payload = item['payload'] as Map;
+                            final message =
+                                (payload['translations'] as Map)['en'] as Map;
+                            final details =
+                                item['recipient_details'] as List? ?? [];
+                            final names = <String, String>{
+                              for (final raw in details)
+                                (raw as Map)['id'].toString():
+                                    raw['email']?.toString() ??
+                                    raw['id'].toString(),
+                            };
+                            final users = (payload['users'] as List? ?? [])
+                                .map(
+                                  (id) => names[id.toString()] ?? id.toString(),
+                                )
+                                .join(', ');
+                            return ListTile(
+                              title: Text(message['title'] as String),
+                              subtitle: Text(
+                                "${message['body']}\n${payload['channel']} · ${payload['audience']} · ${item['status']}\n${item['scheduled_at']}${users.isEmpty ? '' : '\nUsers: $users'}\nRecipients: ${item['recipient_count'] ?? '—'} · Queued: ${item['queued'] ?? '—'} · Sent: ${item['sent'] ?? '—'} · Failed/unavailable: ${item['failed'] ?? '—'}",
+                              ),
+                              isThreeLine: true,
+                              trailing:
+                                  item['status'] == 'scheduled' &&
+                                      widget.canEdit
+                                  ? IconButton(
+                                      tooltip: _t(
+                                        context,
+                                        'Cancel schedule',
+                                        'Schedule റദ്ദാക്കുക',
+                                      ),
+                                      icon: const Icon(Icons.cancel_outlined),
+                                      onPressed: () => Navigator.pop(
+                                        context,
+                                        item['id'] as String,
+                                      ),
+                                    )
+                                  : null,
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(_t(context, 'Close', 'അടയ്ക്കുക')),
+            ),
+          ],
+        ),
+      );
+      if (cancelId != null && mounted) {
+        await advancedGateway.cancelCampaign(cancelId);
+        if (mounted) await showHistory();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = _t(
+            context,
+            'Could not load history.',
+            'History ലഭ്യമല്ല.',
+          ),
+        );
+      }
+    }
+  }
+
+  static const _ink = Color(0xff201a45);
+  static const _muted = Color(0xff77728d);
+  static const _violet = Color(0xff5732d4);
+
+  void _openChannel(AdminNotificationChannel channel) {
+    if (channel == widget.channel || sending) return;
+    if (widget.onChannelChanged != null) {
+      widget.onChannelChanged!(channel);
+    } else {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => AdminSendNotificationPage(
+            gateway: widget.gateway,
+            canEdit: widget.canEdit,
+            initialRecipient: allUsers ? null : selected,
+            channel: channel,
+          ),
+        ),
+      );
+    }
+  }
+
+  Widget _section({
+    required String number,
+    required String title,
+    required String subtitle,
+    required Widget child,
+  }) => Container(
+    padding: const EdgeInsets.all(24),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: const Color(0xffeae8f2)),
+      boxShadow: [
+        BoxShadow(
+          color: _ink.withValues(alpha: .035),
+          blurRadius: 24,
+          offset: const Offset(0, 8),
+        ),
+      ],
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xfff0edff),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Text(
+                number,
+                style: const TextStyle(
+                  color: _violet,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: _ink,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 17,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: _muted,
+                      fontSize: 12,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        child,
+      ],
+    ),
+  );
+
+  Widget _channelButton(
+    AdminNotificationChannel channel,
+    String label,
+    IconData icon,
+  ) {
+    final active = widget.channel == channel;
+    return Expanded(
+      child: InkWell(
+        onTap: sending ? null : () => _openChannel(channel),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+          decoration: BoxDecoration(
+            color: active ? Colors.white : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: active
+                ? [
+                    BoxShadow(
+                      color: _ink.withValues(alpha: .07),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 18, color: active ? _violet : _muted),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: active ? _ink : _muted,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _audienceCard() => _section(
+    number: '01',
+    title: _t(context, 'Choose audience', 'സ്വീകർത്താക്കളെ തിരഞ്ഞെടുക്കുക'),
+    subtitle: _t(
+      context,
+      'Select who should receive this message.',
+      'ഈ സന്ദേശം ആർക്കാണ് ലഭിക്കേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക.',
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (advanced)
+          DropdownButtonFormField<String>(
+            key: ValueKey('notification_audience_$audience'),
+            initialValue: audience,
+            decoration: InputDecoration(
+              labelText: _t(context, 'Audience', 'Audience'),
+            ),
+            items: [
+              DropdownMenuItem(
+                value: 'selected',
+                child: Text(
+                  _t(context, 'Selected users', 'തിരഞ്ഞെടുത്ത users'),
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'all',
+                child: Text(
+                  _t(context, 'All eligible users', 'യോഗ്യരായ എല്ലാ users'),
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'active',
+                child: Text(
+                  _t(
+                    context,
+                    'Active in the last 30 days',
+                    'കഴിഞ്ഞ 30 ദിവസത്തിൽ active ആയ users',
+                  ),
+                ),
+              ),
+              DropdownMenuItem(
+                value: 'new',
+                child: Text(
+                  _t(
+                    context,
+                    'Joined in the last 30 days',
+                    'കഴിഞ്ഞ 30 ദിവസത്തിൽ ചേർന്ന users',
+                  ),
+                ),
+              ),
+            ],
+            onChanged: sending || !widget.canEdit
+                ? null
+                : (value) => setState(() => audience = value!),
+          )
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: const Color(0xfff8f7fc),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xffefedf5)),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile(
+                title: Text(
+                  _t(context, 'All active users', 'എല്ലാ active users'),
+                  style: const TextStyle(
+                    color: _ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  _t(
+                    context,
+                    'Send to everyone eligible',
+                    'യോഗ്യരായ എല്ലാവർക്കും അയയ്ക്കുക',
+                  ),
+                  style: const TextStyle(color: _muted, fontSize: 12),
+                ),
+                value: allUsers,
+                onChanged: sending || !widget.canEdit
+                    ? null
+                    : (value) => setState(() {
+                        allUsers = value;
+                        selected = null;
+                      }),
+              ),
+            ),
+          ),
+        if (advanced ? audience == 'selected' : !allUsers) ...[
+          const SizedBox(height: 18),
+          Text(
+            _t(
+              context,
+              advanced ? 'FIND USERS (UP TO 100)' : 'FIND A USER',
+              'USER-നെ കണ്ടെത്തുക',
+            ),
+            style: const TextStyle(
+              color: _muted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('notification_user_search'),
+                  controller: query,
+                  maxLength: 100,
+                  enabled: !sending && widget.canEdit,
+                  onSubmitted: (_) => findUsers(newSearch: true),
+                  decoration: InputDecoration(
+                    hintText: _t(
+                      context,
+                      'Name, email or user ID',
+                      'പേര്, email അല്ലെങ്കിൽ user ID',
+                    ),
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    counterText: '',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: _t(context, 'Search', 'തിരയുക'),
+                onPressed: loading || sending || !widget.canEdit
+                    ? null
+                    : () => findUsers(newSearch: true),
+                icon: const Icon(Icons.arrow_forward),
+              ),
+            ],
+          ),
+          if (advanced && selectedUsers.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final item in selectedUsers.values)
+                  InputChip(
+                    label: Text(
+                      _t(
+                        context,
+                        'Selected: ${item['email'] ?? item['id']}',
+                        'തിരഞ്ഞെടുത്തത്: ${item['email'] ?? item['id']}',
+                      ),
+                    ),
+                    onDeleted: sending || !widget.canEdit
+                        ? null
+                        : () => setState(() {
+                            selectedUsers.remove(item['id']);
+                            selected = selectedUsers.values.firstOrNull;
+                          }),
+                  ),
+              ],
+            ),
+          ],
+          if (!advanced && selected != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xfff1edff),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.check_circle, color: _violet, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _t(
+                        context,
+                        'Selected: ${selected!['email']}',
+                        'തിരഞ്ഞെടുത്തത്: ${selected!['email']}',
+                      ),
+                      style: const TextStyle(color: _ink, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (loading) const LinearProgressIndicator(),
+          for (final user in users)
+            Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                selected: advanced
+                    ? selectedUsers.containsKey(user['id'])
+                    : selected?['id'] == user['id'],
+                leading: Icon(
+                  (advanced
+                          ? selectedUsers.containsKey(user['id'])
+                          : selected?['id'] == user['id'])
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_off,
+                  color: _violet,
+                ),
+                onTap: sending || !widget.canEdit
+                    ? null
+                    : () => setState(() {
+                        if (advanced) {
+                          final id = user['id'] as String;
+                          if (selectedUsers.containsKey(id)) {
+                            selectedUsers.remove(id);
+                          } else if (selectedUsers.length < 100) {
+                            selectedUsers[id] = user;
+                          }
+                          selected = selectedUsers.values.firstOrNull;
+                        } else {
+                          selected = user;
+                        }
+                      }),
+                title: Text(
+                  (user['display_name'] as String?)?.isNotEmpty == true
+                      ? user['display_name'] as String
+                      : user['email'] as String? ?? '',
+                ),
+                subtitle: Text(
+                  '${user['email'] ?? ''} · ${user['public_id'] ?? ''}',
+                ),
+              ),
+            ),
+          if (users.isNotEmpty || offset > 0)
+            Row(
+              children: [
+                TextButton(
+                  onPressed: offset > 0 && !loading && !sending
+                      ? () => findUsers(nextOffset: offset - 25)
+                      : null,
+                  child: Text(_t(context, 'Previous', 'മുമ്പത്തെ')),
+                ),
+                TextButton(
+                  onPressed: users.length == 25 && !loading && !sending
+                      ? () => findUsers(nextOffset: offset + 25)
+                      : null,
+                  child: Text(_t(context, 'Next', 'അടുത്തത്')),
+                ),
+              ],
+            ),
+        ],
+      ],
+    ),
+  );
+
+  Widget _messageCard() => _section(
+    number: '02',
+    title: _t(context, 'Compose message', 'സന്ദേശം തയ്യാറാക്കുക'),
+    subtitle: _t(
+      context,
+      'Write a clear message for your audience.',
+      'സ്വീകർത്താക്കൾക്കായി ഒരു സന്ദേശം എഴുതുക.',
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xfff7f5ff),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.auto_awesome_outlined,
+                    color: _violet,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _t(
+                      context,
+                      'Start with a template',
+                      'Template തിരഞ്ഞെടുക്കുക',
+                    ),
+                    style: const TextStyle(
+                      color: _ink,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<AdminMessageTemplate>(
+                key: const Key('notification_template'),
+                isExpanded: true,
+                initialValue: messageTemplate,
+                hint: Text(
+                  _t(context, 'Choose a template', 'Template തിരഞ്ഞെടുക്കുക'),
+                ),
+                items: [
+                  for (final template in adminMessageTemplates)
+                    DropdownMenuItem(
+                      value: template,
+                      child: Text(template.name),
+                    ),
+                ],
+                onChanged: !widget.canEdit || sending
+                    ? null
+                    : (value) {
+                        if (value == null) return;
+                        setState(() {
+                          messageTemplate = value;
+                          title.text = value.title;
+                          body.text = value.body;
+                        });
+                      },
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _t(
+                  context,
+                  'Templates replace your text. Fill in any [placeholders] before sending.',
+                  'Template ഉപയോഗിച്ച ശേഷം [placeholders] പൂരിപ്പിക്കുക.',
+                ),
+                style: const TextStyle(
+                  color: _muted,
+                  fontSize: 11,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        TextField(
+          key: const Key('notification_title'),
+          controller: title,
+          enabled: widget.canEdit && !sending,
+          maxLength: 80,
+          decoration: InputDecoration(
+            labelText: _t(context, 'Title', 'Title'),
+            hintText: _t(
+              context,
+              'Give your message a title',
+              'സന്ദേശത്തിന് ഒരു title നൽകുക',
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        TextField(
+          key: const Key('notification_body'),
+          controller: body,
+          enabled: widget.canEdit && !sending,
+          maxLength: 500,
+          minLines: 4,
+          maxLines: 6,
+          decoration: InputDecoration(
+            labelText: _t(context, 'Message', 'Message'),
+            hintText: _t(
+              context,
+              'Write your message here',
+              'സന്ദേശം ഇവിടെ എഴുതുക',
+            ),
+            alignLabelWithHint: true,
+          ),
+        ),
+        if (advanced) _advancedOptions(),
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 48,
+          child: FilledButton.icon(
+            key: const Key('submit_notification'),
+            onPressed: widget.canEdit && !sending ? send : null,
+            icon: const Icon(Icons.send_rounded, size: 18),
+            label: Text(
+              push
+                  ? _t(
+                      context,
+                      scheduledAt == null
+                          ? 'Send push notification'
+                          : 'Schedule push notification',
+                      'Push notification അയയ്ക്കുക',
+                    )
+                  : _t(
+                      context,
+                      scheduledAt == null
+                          ? 'Send in-app notification'
+                          : 'Schedule in-app notification',
+                      'In-app notification അയയ്ക്കുക',
+                    ),
+            ),
+            style: FilledButton.styleFrom(
+              backgroundColor: _violet,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+        if (sending) const LinearProgressIndicator(),
+      ],
+    ),
+  );
+
+  Widget _advancedOptions() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const SizedBox(height: 12),
+      Material(
+        type: MaterialType.transparency,
+        child: ExpansionTile(
+          title: Text(
+            _t(context, 'Message in other languages', 'മറ്റു ഭാഷകളിലെ സന്ദേശം'),
+          ),
+          subtitle: Text(
+            _t(
+              context,
+              'English is used when a translation is not supplied.',
+              'Translation ഇല്ലെങ്കിൽ English ഉപയോഗിക്കും.',
+            ),
+          ),
+          children: [
+            for (final entry in {
+              'ml': 'Malayalam',
+              'hi': 'Hindi',
+              'ta': 'Tamil',
+              'ar': 'Arabic',
+            }.entries) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  entry.value,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: _ink,
+                  ),
+                ),
+              ),
+              TextField(
+                key: Key('notification_${entry.key}_title'),
+                controller: translations[entry.key]![0],
+                enabled: widget.canEdit && !sending,
+                maxLength: 80,
+                decoration: InputDecoration(
+                  labelText: _t(context, 'Title', 'Title'),
+                ),
+              ),
+              TextField(
+                key: Key('notification_${entry.key}_body'),
+                controller: translations[entry.key]![1],
+                enabled: widget.canEdit && !sending,
+                maxLength: 500,
+                minLines: 2,
+                maxLines: 5,
+                decoration: InputDecoration(
+                  labelText: _t(context, 'Message', 'Message'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height: 16),
+      DropdownButtonFormField<String>(
+        key: ValueKey('notification_action_$action'),
+        initialValue: action,
+        decoration: InputDecoration(
+          labelText: _t(context, 'Open in app', 'App-ൽ തുറക്കുക'),
+        ),
+        items: [
+          DropdownMenuItem(
+            value: '',
+            child: Text(_t(context, 'No action', 'Action ഇല്ല')),
+          ),
+          DropdownMenuItem(
+            value: 'tasks',
+            child: Text(_t(context, 'Tasks', 'Tasks')),
+          ),
+          DropdownMenuItem(
+            value: 'campaigns',
+            child: Text(_t(context, 'Campaigns', 'Campaigns')),
+          ),
+          DropdownMenuItem(
+            value: 'wallet',
+            child: Text(_t(context, 'Coin history', 'Coin history')),
+          ),
+          DropdownMenuItem(
+            value: 'support',
+            child: Text(_t(context, 'Support', 'Support')),
+          ),
+          DropdownMenuItem(
+            value: 'updates',
+            child: Text(_t(context, 'App updates', 'App updates')),
+          ),
+        ],
+        onChanged: !widget.canEdit || sending
+            ? null
+            : (value) => setState(() => action = value!),
+      ),
+      const SizedBox(height: 12),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          OutlinedButton.icon(
+            onPressed: !widget.canEdit || sending ? null : chooseSchedule,
+            icon: const Icon(Icons.schedule),
+            label: Text(
+              scheduledAt == null
+                  ? _t(context, 'Schedule', 'Schedule')
+                  : '${_t(context, 'Scheduled', 'Scheduled')}: ${MaterialLocalizations.of(context).formatShortDate(scheduledAt!)} ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(scheduledAt!))}',
+            ),
+          ),
+          if (scheduledAt != null)
+            TextButton(
+              onPressed: sending
+                  ? null
+                  : () => setState(() => scheduledAt = null),
+              child: Text(_t(context, 'Send now', 'ഇപ്പോൾ അയയ്ക്കുക')),
+            ),
+          OutlinedButton.icon(
+            onPressed: !widget.canEdit || sending ? null : chooseTestUser,
+            icon: const Icon(Icons.science_outlined),
+            label: Text(_t(context, 'Send test', 'Test അയയ്ക്കുക')),
+          ),
+        ],
+      ),
+      Text(
+        _t(
+          context,
+          'Schedule uses this computer’s local time. Audience is checked when sent.',
+          'ഈ computer-ന്റെ local സമയമാണ് ഉപയോഗിക്കുന്നത്.',
+        ),
+        style: const TextStyle(color: _muted, fontSize: 11),
+      ),
+      const SizedBox(height: 12),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          OutlinedButton(
+            onPressed: !widget.canEdit || sending
+                ? null
+                : () => saveItem('draft'),
+            child: Text(_t(context, 'Save draft', 'Draft save ചെയ്യുക')),
+          ),
+          OutlinedButton(
+            onPressed: !widget.canEdit || sending
+                ? null
+                : () => showSaved('draft'),
+            child: Text(_t(context, 'Open drafts', 'Drafts തുറക്കുക')),
+          ),
+          OutlinedButton(
+            onPressed: !widget.canEdit || sending
+                ? null
+                : () => saveItem('template'),
+            child: Text(_t(context, 'Save template', 'Template save ചെയ്യുക')),
+          ),
+          OutlinedButton(
+            onPressed: !widget.canEdit || sending
+                ? null
+                : () => showSaved('template'),
+            child: Text(_t(context, 'My templates', 'My templates')),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  Widget _previewCard() => Container(
+    padding: const EdgeInsets.all(22),
+    decoration: BoxDecoration(
+      color: const Color(0xff27204d),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(
+              Icons.visibility_outlined,
+              color: Color(0xffc8baff),
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              _t(context, 'LIVE PREVIEW', 'PREVIEW'),
+              style: const TextStyle(
+                color: Color(0xffc8baff),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.3,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          push
+              ? _t(context, 'On their device', 'Device-ൽ')
+              : _t(context, 'Inside the app', 'App-ൽ'),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          _t(
+            context,
+            'A simple preview of your message.',
+            'നിങ്ങളുടെ സന്ദേശത്തിന്റെ preview.',
+          ),
+          style: const TextStyle(color: Color(0xffc4bddc), fontSize: 12),
+        ),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(15),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: const Color(0xffeeeaff),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  push
+                      ? Icons.notifications_active_outlined
+                      : Icons.inbox_outlined,
+                  color: _violet,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'FREELAN SPACE',
+                      style: TextStyle(
+                        color: _muted,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: .6,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      title.text.trim().isEmpty
+                          ? _t(
+                              context,
+                              'Your title goes here',
+                              'Title ഇവിടെ കാണാം',
+                            )
+                          : title.text,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _ink,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      body.text.trim().isEmpty
+                          ? _t(
+                              context,
+                              'Your message will appear here.',
+                              'Message ഇവിടെ കാണാം.',
+                            )
+                          : body.text,
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _muted,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.info_outline, color: Color(0xffc8baff), size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                push
+                    ? _t(
+                        context,
+                        'Push reaches registered devices with notifications enabled.',
+                        'Push enable ചെയ്ത devices-ലാണ് notification ലഭിക്കുക.',
+                      )
+                    : _t(
+                        context,
+                        'This message appears in the user’s notification inbox.',
+                        'ഈ സന്ദേശം user-ന്റെ notification inbox-ൽ കാണാം.',
+                      ),
+                style: const TextStyle(
+                  color: Color(0xffd4cde7),
+                  fontSize: 11,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => AdminDestinationScaffold(
     destination: AdminDestination.notifications,
     appBar: AppBar(
-      title: Text(_t(context, 'Send notification', 'Notification അയയ്ക്കുക')),
+      title: Text(
+        push
+            ? _t(context, 'Push notification', 'Push notification')
+            : _t(context, 'In-app notification', 'In-app notification'),
+      ),
     ),
-    body: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 700),
-        child: ListView(
-          padding: const EdgeInsets.all(20),
+    body: LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 920;
+        final form = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              _t(
-                context,
-                'Choose one user or all active users. Push notifications reach devices that have enabled them.',
-                'ഒരു user-നെയോ എല്ലാ active users-നെയോ തിരഞ്ഞെടുക്കുക. Push enable ചെയ്ത devices-ലാണ് notification ലഭിക്കുക.',
-              ),
-            ),
-            CheckboxListTile(
-              title: const Text('In-app notification'),
-              value: inApp,
-              onChanged: sending || !widget.canEdit
-                  ? null
-                  : (v) => setState(() => inApp = v!),
-            ),
-            CheckboxListTile(
-              title: const Text('Push notification'),
-              value: push,
-              onChanged: sending || !widget.canEdit
-                  ? null
-                  : (v) => setState(() => push = v!),
-            ),
-            SwitchListTile(
-              title: Text(_t(context, 'All users', 'എല്ലാ users')),
-              value: allUsers,
-              onChanged: sending || !widget.canEdit
-                  ? null
-                  : (value) => setState(() {
-                      allUsers = value;
-                      selected = null;
-                    }),
-            ),
-            if (!allUsers) ...[
-              if (selected != null)
-                Text(
-                  _t(
-                    context,
-                    'Selected: ${selected!['email']}',
-                    'തിരഞ്ഞെടുത്തത്: ${selected!['email']}',
-                  ),
-                ),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('notification_user_search'),
-                      controller: query,
-                      maxLength: 100,
-                      enabled: !sending && widget.canEdit,
-                      onSubmitted: (_) => findUsers(newSearch: true),
-                      decoration: InputDecoration(
-                        labelText: _t(
-                          context,
-                          'Name, email or user ID',
-                          'പേര്, email അല്ലെങ്കിൽ user ID',
-                        ),
-                        counterText: '',
+            _audienceCard(),
+            const SizedBox(height: 16),
+            _messageCard(),
+          ],
+        );
+        return ListView(
+          padding: EdgeInsets.symmetric(
+            horizontal: wide ? 40 : 20,
+            vertical: 28,
+          ),
+          children: [
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1180),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _t(
+                        context,
+                        'COMMUNICATIONS  /  SEND NOTIFICATION',
+                        'COMMUNICATIONS  /  NOTIFICATION',
+                      ),
+                      style: const TextStyle(
+                        color: _violet,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: _t(context, 'Search', 'തിരയുക'),
-                    onPressed: loading || sending || !widget.canEdit
-                        ? null
-                        : () => findUsers(newSearch: true),
-                    icon: const Icon(Icons.search),
-                  ),
-                ],
-              ),
-              if (loading) const LinearProgressIndicator(),
-              for (final user in users)
-                ListTile(
-                  selected: selected?['id'] == user['id'],
-                  leading: Icon(
-                    selected?['id'] == user['id']
-                        ? Icons.radio_button_checked
-                        : Icons.radio_button_off,
-                  ),
-                  onTap: sending || !widget.canEdit
-                      ? null
-                      : () => setState(() => selected = user),
-                  title: Text(
-                    (user['display_name'] as String?)?.isNotEmpty == true
-                        ? user['display_name'] as String
-                        : user['email'] as String? ?? '',
-                  ),
-                  subtitle: Text(
-                    '${user['email'] ?? ''} · ${user['public_id'] ?? ''}',
-                  ),
-                ),
-              Row(
-                children: [
-                  TextButton(
-                    onPressed: offset > 0 && !loading
-                        ? () => findUsers(nextOffset: offset - 25)
-                        : null,
-                    child: Text(_t(context, 'Previous', 'മുമ്പത്തെ')),
-                  ),
-                  TextButton(
-                    onPressed: users.length == 25 && !loading
-                        ? () => findUsers(nextOffset: offset + 25)
-                        : null,
-                    child: Text(_t(context, 'Next', 'അടുത്തത്')),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xffe7f2f7),
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Message templates',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<AdminMessageTemplate>(
-                    key: const Key('notification_template'),
-                    isExpanded: true,
-                    initialValue: messageTemplate,
-                    hint: const Text('Choose a template'),
-                    items: [
-                      for (final template in adminMessageTemplates)
-                        DropdownMenuItem(
-                          value: template,
-                          child: Text(template.name),
+                    const SizedBox(height: 10),
+                    Text(
+                      push
+                          ? _t(
+                              context,
+                              'Send a push notification',
+                              'Push notification അയയ്ക്കുക',
+                            )
+                          : _t(
+                              context,
+                              'Send an in-app notification',
+                              'In-app notification അയയ്ക്കുക',
+                            ),
+                      style: const TextStyle(
+                        color: _ink,
+                        fontSize: 28,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _t(
+                        context,
+                        'Reach the right people with a message that matters.',
+                        'ശരിയായ ആളുകളിലേക്ക് സന്ദേശം എത്തിക്കുക.',
+                      ),
+                      style: const TextStyle(color: _muted, fontSize: 13),
+                    ),
+                    if (advanced) ...[
+                      const SizedBox(height: 14),
+                      OutlinedButton.icon(
+                        onPressed: showHistory,
+                        icon: const Icon(Icons.history),
+                        label: Text(
+                          _t(
+                            context,
+                            'Notification history & delivery',
+                            'Notification history & delivery',
+                          ),
                         ),
+                      ),
                     ],
-                    onChanged: !widget.canEdit || sending
-                        ? null
-                        : (value) {
-                            if (value == null) return;
-                            setState(() {
-                              messageTemplate = value;
-                              title.text = value.title;
-                              body.text = value.body;
-                            });
-                          },
-                  ),
-                  const Text(
-                    'Templates replace the title and message. Edit the text and fill in any [placeholders] before sending.',
-                  ),
-                ],
+                    const SizedBox(height: 24),
+                    Container(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xffeae8f3),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          _channelButton(
+                            AdminNotificationChannel.inApp,
+                            _t(context, 'In-app', 'In-app'),
+                            Icons.inbox_outlined,
+                          ),
+                          _channelButton(
+                            AdminNotificationChannel.push,
+                            _t(context, 'Push', 'Push'),
+                            Icons.notifications_active_outlined,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 3, child: form),
+                          const SizedBox(width: 20),
+                          Expanded(flex: 2, child: _previewCard()),
+                        ],
+                      )
+                    else ...[
+                      form,
+                      const SizedBox(height: 16),
+                      _previewCard(),
+                    ],
+                    const SizedBox(height: 28),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 16),
-            TextField(
-              key: const Key('notification_title'),
-              controller: title,
-              enabled: widget.canEdit && !sending,
-              maxLength: 80,
-              decoration: InputDecoration(
-                labelText: _t(context, 'Title', 'Title'),
-              ),
-            ),
-            TextField(
-              key: const Key('notification_body'),
-              controller: body,
-              enabled: widget.canEdit && !sending,
-              maxLength: 500,
-              minLines: 3,
-              maxLines: 6,
-              decoration: InputDecoration(
-                labelText: _t(context, 'Message', 'Message'),
-              ),
-            ),
-            if (error != null)
-              Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            const SizedBox(height: 16),
-            FilledButton(
-              key: const Key('submit_notification'),
-              onPressed: widget.canEdit && !sending ? send : null,
-              child: Text(
-                _t(context, 'Send notification', 'Notification അയയ്ക്കുക'),
-              ),
-            ),
-            if (sending) const LinearProgressIndicator(),
           ],
-        ),
-      ),
+        );
+      },
     ),
   );
 }

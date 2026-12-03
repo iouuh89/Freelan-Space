@@ -65,10 +65,31 @@ const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 const authRedirect = 'space.freelan.app://login-callback/';
 final language = ValueNotifier<Locale>(const Locale('en'));
+
+Future<void> restoreUserLanguage() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('user_language');
+    if (saved != null && authLanguages.containsKey(saved)) {
+      language.value = Locale(saved);
+    }
+    language.addListener(() {
+      unawaited(
+        prefs
+            .setString('user_language', language.value.languageCode)
+            .catchError((_) => false),
+      );
+    });
+  } catch (_) {
+    // Language selection remains usable when local preferences are unavailable.
+  }
+}
+
 SupabaseClient get db => Supabase.instance.client;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   ErrorWidget.builder = safeErrorWidget;
+  await restoreUserLanguage();
   final configured = validClientConfiguration(supabaseUrl, supabaseKey);
   if (configured) {
     await Supabase.initialize(
@@ -2199,11 +2220,13 @@ class NotificationsPage extends StatefulWidget {
     required this.stream,
     required this.markRead,
     this.onOpen,
+    this.onOpenAction,
     this.filterFeatureLoader,
   });
   final Stream<List<Map<String, dynamic>>> stream;
   final Future<void> Function(String id) markRead;
   final void Function(String kind)? onOpen;
+  final void Function(String action)? onOpenAction;
   final Future<bool> Function()? filterFeatureLoader;
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -2319,7 +2342,13 @@ class _NotificationsPageState extends State<NotificationsPage> {
                       size: 20,
                     ),
                   ),
-                  onTap: item['kind'] == 'app_update'
+                  onTap:
+                      item['kind'] == 'admin_message' &&
+                          item['admin_action'] is String &&
+                          widget.onOpenAction != null
+                      ? () =>
+                            widget.onOpenAction!(item['admin_action'] as String)
+                      : item['kind'] == 'app_update'
                       ? () => Navigator.push(
                           context,
                           MaterialPageRoute<void>(
@@ -2404,19 +2433,41 @@ class _NotificationsPageState extends State<NotificationsPage> {
                             .formatShortDate(date.toLocal()),
                     ].join(' · '),
                   ),
-                  trailing: item['read_at'] == null
-                      ? IconButton(
-                          tooltip: tr(context, 'markRead'),
-                          icon: const Icon(Icons.mark_email_read_outlined),
-                          onPressed: () async {
-                            try {
-                              await widget.markRead(item['id'] as String);
-                            } catch (_) {
-                              if (context.mounted) {
-                                toast(context, tr(context, 'error'));
-                              }
-                            }
-                          },
+                  trailing:
+                      item['read_at'] == null ||
+                          (item['kind'] == 'admin_message' &&
+                              item['admin_action'] is String &&
+                              widget.onOpenAction != null)
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (item['kind'] == 'admin_message' &&
+                                item['admin_action'] is String &&
+                                widget.onOpenAction != null)
+                              IconButton(
+                                tooltip: uf(context, 'Open', 'തുറക്കുക'),
+                                icon: const Icon(Icons.open_in_new),
+                                onPressed: () => widget.onOpenAction!(
+                                  item['admin_action'] as String,
+                                ),
+                              ),
+                            if (item['read_at'] == null)
+                              IconButton(
+                                tooltip: tr(context, 'markRead'),
+                                icon: const Icon(
+                                  Icons.mark_email_read_outlined,
+                                ),
+                                onPressed: () async {
+                                  try {
+                                    await widget.markRead(item['id'] as String);
+                                  } catch (_) {
+                                    if (context.mounted) {
+                                      toast(context, tr(context, 'error'));
+                                    }
+                                  }
+                                },
+                              ),
+                          ],
                         )
                       : null,
                 ),
@@ -2453,12 +2504,15 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Timer? _pushRetry;
   StreamSubscription<RemoteMessage>? _pushOpened;
+  Future<void> _languageSync = Future.value();
   bool referralDialogOpen = false;
   int selected = 0;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    language.addListener(syncNotificationLanguage);
+    syncNotificationLanguage();
     unawaited(setupPushShortcuts());
     pendingReferral.addListener(maybeApplyReferral);
     WidgetsBinding.instance.addPostFrameCallback((_) => maybeApplyReferral());
@@ -2466,8 +2520,76 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _pushRetry = Timer.periodic(const Duration(minutes: 1), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         unawaited(PushCoordinator.instance.restore(db));
+        syncNotificationLanguage();
       }
     });
+  }
+
+  void syncNotificationLanguage() {
+    final code = language.value.languageCode;
+    _languageSync = _languageSync
+        .then((_) async {
+          if (!mounted || db.auth.currentUser?.id != widget.user.id) return;
+          await db.rpc(
+            'set_notification_language',
+            params: {'p_language': code},
+          );
+        })
+        .catchError((Object _) {});
+  }
+
+  Future<void> _openPushMessage(RemoteMessage message) async {
+    if (message.data['kind'] == 'admin_message') {
+      await openAdminAction(message.data['action']?.toString());
+    } else {
+      await openShortcut(message.data['kind']?.toString());
+    }
+  }
+
+  Future<void> openAdminAction(
+    String? action, {
+    bool fromNotifications = false,
+  }) async {
+    if (!{
+      'tasks',
+      'campaigns',
+      'wallet',
+      'support',
+      'updates',
+    }.contains(action)) {
+      return;
+    }
+    try {
+      if (!await benefitEnabled(db, 'notification_shortcuts') || !mounted) {
+        return;
+      }
+    } catch (_) {
+      return;
+    }
+    if (fromNotifications) Navigator.pop(context);
+    switch (action) {
+      case 'tasks':
+        setState(() => selected = 1);
+      case 'campaigns':
+        setState(() => selected = 2);
+      case 'wallet':
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => CoinHistoryPage(uid: widget.user.id),
+          ),
+        );
+      case 'support':
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(builder: (_) => SupportPage(client: db)),
+        );
+      case 'updates':
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(builder: (_) => const AppUpdatePage()),
+        );
+    }
   }
 
   Future<void> setupPushShortcuts() async {
@@ -2475,13 +2597,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       await PushCoordinator.instance.restore(db);
       if (!pushConfigured || Firebase.apps.isEmpty || !mounted) return;
       _pushOpened = FirebaseMessaging.onMessageOpenedApp.listen(
-        (message) => unawaited(openShortcut(message.data['kind']?.toString())),
+        (message) => unawaited(_openPushMessage(message)),
       );
       final initial = await FirebaseMessaging.instance.getInitialMessage();
       if (initial != null && mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
-            unawaited(openShortcut(initial.data['kind']?.toString()));
+            unawaited(_openPushMessage(initial));
           }
         });
       }
@@ -2624,6 +2746,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     pendingReferral.removeListener(maybeApplyReferral);
+    language.removeListener(syncNotificationLanguage);
     _pushRetry?.cancel();
     unawaited(_pushOpened?.cancel());
     WidgetsBinding.instance.removeObserver(this);
@@ -2649,6 +2772,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         filterFeatureLoader: () => benefitEnabled(db, 'notification_filters'),
         onOpen: (kind) {
           unawaited(openShortcut(kind, fromNotifications: true));
+        },
+        onOpenAction: (action) {
+          unawaited(openAdminAction(action, fromNotifications: true));
         },
         markRead: (id) async {
           await db

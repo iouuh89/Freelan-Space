@@ -37,7 +37,9 @@ export function createHandler({secret, workerSecret, claim, send, finish, contin
             : job.kind === 'coins_received' && Number.isInteger(job.amount) && job.amount > 0
               ? ['Coins received', `${job.amount} coins credited to your Freelan Space wallet${({referral: ' as a referral bonus', welcome: ' as a welcome bonus', transfer_received: ' from a wallet transfer', admin_adjustment: ' by an administrator', purchase: ' from your purchase', refund: ' as a refund', task: ' for your task', daily_bonus: ' as a daily check-in bonus', badge_bonus: ' for a milestone', weekly_challenge: ' for a weekly challenge'})[job.source] ?? ''}.`]
               : messages[job.kind] ?? ['Freelan Space', 'Open Freelan Space to see your update.'];
-          outcome = await send(job.token, title, body, job.kind);
+          outcome = job.kind === 'admin_message' && ['tasks', 'campaigns', 'wallet', 'support', 'updates'].includes(job.action)
+            ? await send(job.token, title, body, job.kind, job.action)
+            : await send(job.token, title, body, job.kind);
         } catch (_) { /* Leased jobs are retried on transient errors. */ }
         try { await finish(job.job_id, job.lease_id, outcome.success, outcome.permanent); return outcome.success ? 'sent' : 'retry'; }
         catch (_) { return 'unconfirmed'; }
