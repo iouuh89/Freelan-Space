@@ -36,20 +36,20 @@ void main() {
       await tester.pump();
       expect(sounds.where((s) => s == 'playCoinCount').length, 1);
       expect(find.textContaining('Loading'), findsNothing);
-      expect(find.text('0 Coins'), findsNothing);
+      expect(find.text('0'), findsNothing);
       stream.add([
         {'balance': 128, 'wallet_number': '1234567890'},
       ]);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('128 Coins'), findsNothing);
+      expect(find.text('128'), findsNothing);
       expect(sounds.where((s) => s == 'playCoinCount').length, 1);
       await tester.pumpAndSettle();
-      expect(find.text('128 Coins'), findsOneWidget);
+      expect(find.text('128'), findsOneWidget);
       expect(find.text('Wallet number: 1234567890'), findsOneWidget);
       await tester.tap(find.byTooltip('Hide balance'));
       await tester.pump();
-      expect(find.text('128 Coins'), findsNothing);
+      expect(find.text('128'), findsNothing);
       expect(sounds.last, 'stopCoinCount');
       stream.add([
         {'balance': 140},
@@ -59,6 +59,42 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('the balance coin flips periodically while revealed', (
+    tester,
+  ) async {
+    final stream = StreamController<List<Map<String, dynamic>>>();
+    addTearDown(stream.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: WalletBalance(balances: stream.stream)),
+      ),
+    );
+    stream.add([
+      {'balance': 1},
+    ]);
+    await tester.pumpAndSettle();
+    const coinKey = ValueKey('wallet-balance-coin');
+    expect(find.byKey(coinKey), findsNothing);
+    await tester.tap(find.byTooltip('Check balance'));
+    await tester.pumpAndSettle();
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('1 Coins'), findsNothing);
+    final coin = find.byKey(coinKey);
+    final rest = tester.widget<Transform>(coin).transform.storage[0];
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 325));
+    expect(tester.widget<Transform>(coin).transform.storage[0], lessThan(0));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Transform>(coin).transform.storage[0],
+      closeTo(rest, .001),
+    );
+    await tester.tap(find.byTooltip('Hide balance'));
+    await tester.pump();
+    expect(coin, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('zero balance with reduced motion plays on each check', (
     tester,
   ) async {
@@ -79,7 +115,12 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('Check balance'));
     await tester.pump();
-    expect(find.text('0 Coins'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+    final coin = find.byKey(const ValueKey('wallet-balance-coin'));
+    final rest = tester.widget<Transform>(coin).transform.storage[0];
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 325));
+    expect(tester.widget<Transform>(coin).transform.storage[0], rest);
     expect(sounds.where((s) => s == 'playCoinCount').length, 1);
     await tester.tap(find.byTooltip('Hide balance'));
     await tester.pump();
@@ -107,7 +148,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byTooltip('Check balance'));
       await tester.pumpAndSettle();
-      expect(find.text('128 Coins'), findsOneWidget);
+      expect(find.text('128'), findsOneWidget);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(body: WalletBalance(balances: second.stream)),
@@ -115,7 +156,7 @@ void main() {
       );
       await tester.pump();
       expect(find.textContaining('1234567890'), findsNothing);
-      expect(find.text('128 Coins'), findsNothing);
+      expect(find.text('128'), findsNothing);
       expect(find.byTooltip('Check balance'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
@@ -139,7 +180,7 @@ void main() {
     stream.addError(StateError('offline'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Unable to load balance'), findsOneWidget);
-    expect(find.text('25 Coins'), findsNothing);
+    expect(find.text('25'), findsNothing);
     expect(sounds.last, 'stopCoinCount');
     await tester.pumpWidget(const SizedBox());
   });
@@ -250,7 +291,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byTooltip('Check balance'));
       await tester.pumpAndSettle();
-      expect(find.text('75 Coins'), findsOneWidget);
+      expect(find.text('75'), findsOneWidget);
       expect(find.text('Held coins: 25'), findsOneWidget);
       expect(
         tester
@@ -264,7 +305,7 @@ void main() {
         {'balance': 102, 'held_balance': 25, 'is_active': false},
       ]);
       await tester.pumpAndSettle();
-      expect(find.text('77 Coins'), findsOneWidget);
+      expect(find.text('77'), findsOneWidget);
       expect(find.textContaining('Wallet inactive'), findsOneWidget);
       expect(
         tester
@@ -278,7 +319,7 @@ void main() {
         {'balance': 102, 'held_balance': 102, 'is_active': true},
       ]);
       await tester.pumpAndSettle();
-      expect(find.text('0 Coins'), findsOneWidget);
+      expect(find.text('0'), findsOneWidget);
       expect(
         tester
             .widget<OutlinedButton>(

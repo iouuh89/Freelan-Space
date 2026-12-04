@@ -55,7 +55,14 @@ void main() {
                       {'action_type': action, 'enabled': true},
                   ]),
                   presenceStream: Stream.value([]),
-                  claimsStream: Stream.value([]),
+                  claimsStream: Stream.value([
+                    for (final action in earnCategories)
+                      {
+                        'campaign_id': action,
+                        'status': 'approved',
+                        'created_at': '2026-01-01T00:00:00Z',
+                      },
+                  ]),
                   campaignsStream: Stream.value(campaigns),
                   loadSavedIds: () async => [],
                 ),
@@ -82,6 +89,11 @@ void main() {
             type,
           );
           expect(find.byType(TaskTypePicker), findsNothing);
+          final pageContext = tester.element(find.byType(TaskCategoryPage));
+          expect(find.text(taskDescription(pageContext, type)), findsNothing);
+          expect(find.byType(Notice), findsNothing);
+          expect(find.byIcon(Icons.history), findsNothing);
+          expect(find.byIcon(Icons.fact_check_outlined), findsNothing);
           final card = find.byWidgetPredicate(
             (w) =>
                 w is EarnTaskCard && w.link == 'https://instagram.com/$type/',
@@ -93,6 +105,10 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(card, findsOneWidget);
+          expect(
+            find.descendant(of: card, matching: find.byType(SubmissionStatus)),
+            findsOneWidget,
+          );
           for (final other in earnCategories.where((value) => value != type)) {
             expect(
               find.byWidgetPredicate(

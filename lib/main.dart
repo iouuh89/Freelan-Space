@@ -1,3 +1,4 @@
+import 'campaign_overview_card.dart';
 import 'account_preferences_banner.dart';
 import 'real_name_verification.dart';
 import 'task_clarity.dart';
@@ -4308,6 +4309,28 @@ class _TaskListState extends State<TaskList> {
         },
       );
 
+  Future<Uint8List?> loadCampaignOwnerPhoto(
+    String campaignId,
+    String viewer,
+  ) async {
+    try {
+      final client = db;
+      if (client.auth.currentUser?.id != viewer) return null;
+      final photo = await client.rpc(
+        'task_campaign_owner_photo',
+        params: {'p_campaign': campaignId},
+      );
+      if (photo is! String || client.auth.currentUser?.id != viewer) {
+        return null;
+      }
+      final bytes = await decodeProfilePhoto(photo);
+      return client.auth.currentUser?.id == viewer ? bytes : null;
+    } catch (_) {
+      // The task card stays usable before migration and on network errors.
+      return null;
+    }
+  }
+
   Widget buildTasks(
     BuildContext context,
     Map<String, bool> controls,
@@ -4329,9 +4352,6 @@ class _TaskListState extends State<TaskList> {
           final mine = claims.data!;
           final byCampaign = {
             for (final claim in mine) claim['campaign_id']: claim,
-          };
-          final allCampaigns = {
-            for (final campaign in campaigns.data!) campaign['id']: campaign,
           };
           final tasks = campaigns.data!
               .where(
@@ -4362,24 +4382,22 @@ class _TaskListState extends State<TaskList> {
                     ),
             );
           }
-          final history =
-              mine
-                  .where(
-                    (entry) =>
-                        !widget.separatePage ||
-                        allCampaigns[entry['campaign_id']]?['type'] ==
-                            selectedType,
-                  )
-                  .toList()
-                ..sort(
+          final history = widget.separatePage
+              ? const <Map<String, dynamic>>[]
+              : (List.of(mine)..sort(
                   (a, b) => (b['created_at'] as String).compareTo(
                     a['created_at'] as String,
                   ),
-                );
+                ));
+          final campaignTypes = {
+            if (history.isNotEmpty)
+              for (final campaign in campaigns.data!)
+                campaign['id']: campaign['type'],
+          };
           return AppListView(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 20),
             children: [
-              if (!widget.separatePage)
+              if (!widget.separatePage) ...[
                 EarnHero(
                   title: tr(context, 'earnTitle'),
                   subtitle: tr(context, 'earnDesc'),
@@ -4388,114 +4406,66 @@ class _TaskListState extends State<TaskList> {
                     selectedType = 'all';
                     savedOnly = false;
                   }),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: const Color(0xffe9e2f2)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: taskAccent(selectedType).withValues(alpha: .1),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Icon(
-                          actionIcon(selectedType),
-                          color: taskAccent(selectedType),
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              tr(context, selectedType),
-                              style: const TextStyle(
-                                color: growthInk,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              taskDescription(context, selectedType),
-                              style: const TextStyle(
-                                color: Color(0xff6d6580),
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-              const SizedBox(height: 16),
-              const Notice(refined: true),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => SubmissionHistoryPage(
-                        client: db,
-                        onResubmit: openResubmission,
-                      ),
-                    ),
-                  ),
-                  icon: const Icon(Icons.history),
-                  label: Text(tr(context, 'viewHistory')),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: growthPurple,
-                    minimumSize: const Size(0, 48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    side: const BorderSide(color: Color(0xffc8b2eb)),
-                  ),
-                ),
-              ),
-              if (history.isNotEmpty) ...[
-                EarnSectionHeader(title: tr(context, 'mySubmissions')),
-                for (final entry in history.take(10))
-                  Card(
-                    child: ListTile(
-                      dense: true,
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xffeee6ff),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Icon(
-                          Icons.fact_check_outlined,
-                          color: growthPurple,
-                        ),
-                      ),
-                      title: Text(
-                        tr(
-                          context,
-                          allCampaigns[entry['campaign_id']]?['type'] ?? 'type',
-                        ),
-                      ),
-                      subtitle: SubmissionStatus(
-                        claim: entry,
-                        presence: presence,
-                      ),
-                    ),
-                  ),
+                const SizedBox(height: 16),
+                const Notice(refined: true),
                 const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => SubmissionHistoryPage(
+                          client: db,
+                          onResubmit: openResubmission,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.history),
+                    label: Text(tr(context, 'viewHistory')),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: growthPurple,
+                      minimumSize: const Size(0, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      side: const BorderSide(color: Color(0xffc8b2eb)),
+                    ),
+                  ),
+                ),
+                if (history.isNotEmpty) ...[
+                  EarnSectionHeader(title: tr(context, 'mySubmissions')),
+                  for (final entry in history.take(10))
+                    Card(
+                      child: ListTile(
+                        dense: true,
+                        leading: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xffeee6ff),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.fact_check_outlined,
+                            color: growthPurple,
+                          ),
+                        ),
+                        title: Text(
+                          tr(
+                            context,
+                            campaignTypes[entry['campaign_id']] ?? 'type',
+                          ),
+                        ),
+                        subtitle: SubmissionStatus(
+                          claim: entry,
+                          presence: presence,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                ],
               ],
               EarnSectionHeader(
                 title: uf(context, 'Tasks', 'Task-ുകൾ'),
@@ -4636,8 +4606,31 @@ class _TaskListState extends State<TaskList> {
                   builder: (context) {
                     final status = byCampaign[task['id']]?['status'];
                     final enabled = controls[task['type']] == true;
+                    final campaignId = task['id'] as String;
+                    final viewer = widget.uid;
+                    final icon = actionIcon(task['type'] as String);
+                    final isSaved = saved.contains(campaignId);
+                    final hasInstructions =
+                        instructionsVisible &&
+                        task['task_instructions'] is String &&
+                        (task['task_instructions'] as String).isNotEmpty;
+                    final showSavedTools =
+                        isSaved && widget.campaignsStream == null;
                     return EarnTaskCard(
-                      icon: actionIcon(task['type'] as String),
+                      key: ValueKey((viewer, campaignId)),
+                      icon: icon,
+                      avatar: widget.campaignsStream != null
+                          ? null
+                          : TaskCampaignAvatar(
+                              key: ValueKey((
+                                viewer,
+                                campaignId,
+                                task['ownerId'],
+                              )),
+                              icon: icon,
+                              load: () =>
+                                  loadCampaignOwnerPhoto(campaignId, viewer),
+                            ),
                       title: tr(context, task['type']),
                       reward:
                           '+${task['reward_per_task'] ?? 1} ${tr(context, 'coins')}',
@@ -4662,36 +4655,45 @@ class _TaskListState extends State<TaskList> {
                       disabledMessage: !enabled
                           ? tr(context, 'actionDisabled')
                           : null,
+                      statusTone: status == 'approved' ? userTeal : null,
+                      extras: hasInstructions || showSavedTools
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (hasInstructions)
+                                  Text(
+                                    '${uf(context, 'Instructions', 'നിർദ്ദേശങ്ങൾ')}: ${task['task_instructions']}',
+                                  ),
+                                if (showSavedTools)
+                                  Wrap(
+                                    children: [
+                                      SavedTaskNote(
+                                        client: db,
+                                        campaignId: campaignId,
+                                        enabledOverride: notesVisible,
+                                      ),
+                                      SavedReminderButton(
+                                        client: db,
+                                        campaignId: campaignId,
+                                      ),
+                                    ],
+                                  ),
+                              ],
+                            )
+                          : null,
                       actions: Wrap(
                         spacing: 8,
-                        runSpacing: 8,
+                        runSpacing: 4,
                         children: [
-                          if (instructionsVisible &&
-                              task['task_instructions'] is String &&
-                              (task['task_instructions'] as String).isNotEmpty)
-                            Text(
-                              '${uf(context, 'Instructions', 'നിർദ്ദേശങ്ങൾ')}: ${task['task_instructions']}',
-                            ),
-                          if (saved.contains(task['id']) &&
-                              widget.campaignsStream == null)
-                            SavedTaskNote(
-                              client: db,
-                              campaignId: task['id'] as String,
-                              enabledOverride: notesVisible,
-                            ),
-                          if (saved.contains(task['id']) &&
-                              widget.campaignsStream == null)
-                            SavedReminderButton(
-                              client: db,
-                              campaignId: task['id'] as String,
-                            ),
-                          OutlinedButton(
+                          OutlinedButton.icon(
                             onPressed: enabled
                                 ? () => openInstagram(context, task['link'])
                                 : null,
-                            child: Text(tr(context, 'open')),
+                            icon: const Icon(Icons.open_in_new, size: 17),
+                            label: Text(tr(context, 'open')),
                           ),
-                          TextButton(
+                          TextButton.icon(
+                            icon: const Icon(Icons.flag_outlined, size: 17),
                             onPressed: () async {
                               var reportReason = '';
                               final reason = await showDialog<String>(
@@ -4762,7 +4764,7 @@ class _TaskListState extends State<TaskList> {
                                 }
                               }
                             },
-                            child: Text(tr(context, 'reportCampaign')),
+                            label: Text(tr(context, 'reportCampaign')),
                           ),
                           if (status == 'pending')
                             TextButton(
@@ -4934,13 +4936,22 @@ class _PendingReviewsState extends State<PendingReviews> {
             uf(context, 'Current submission status', 'നിലവിലെ submission നില'),
             style: Theme.of(context).textTheme.labelLarge,
           ),
-          Wrap(
-            spacing: 12,
-            children: [
-              for (final state in ['pending', 'approved', 'rejected'])
-                Text(
-                  '${state == 'rejected' ? uf(context, 'Rejected', 'നിരസിച്ചത്') : tr(context, state)}: ${snapshot.data!.where((row) => row['status'] == state).length}',
-                  style: Theme.of(context).textTheme.bodySmall,
+          const SizedBox(height: 6),
+          CampaignMetricGrid(
+            metrics: [
+              for (final (state, icon, color) in [
+                ('pending', Icons.schedule_rounded, const Color(0xff8e5409)),
+                ('approved', Icons.check_circle_outline, userTeal),
+                ('rejected', Icons.cancel_outlined, const Color(0xffa93055)),
+              ])
+                (
+                  icon: icon,
+                  color: color,
+                  label: state == 'rejected'
+                      ? uf(context, 'Rejected', 'നിരസിച്ചത്')
+                      : tr(context, state),
+                  value:
+                      '${snapshot.data!.where((row) => row['status'] == state).length}',
                 ),
             ],
           ),
@@ -5332,168 +5343,135 @@ class _CampaignsState extends State<Campaigns> {
                     (widget.now?.call() ?? DateTime.now()).isBefore(
                       createdAt.add(const Duration(minutes: 1)),
                     );
-                return Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            CircleAvatar(child: Icon(actionIcon(data['type']))),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                tr(context, data['type']),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 17,
+                final status = data['status'] as String;
+                final paused = data['paused'] == true;
+                final counted = requested - remaining;
+                return CampaignOverviewCard(
+                  key: ValueKey(data['id']),
+                  title: tr(context, data['type']),
+                  icon: actionIcon(data['type']),
+                  status: paused && status == 'active'
+                      ? uf(context, 'Paused', 'നിർത്തിവച്ചു')
+                      : tr(context, status),
+                  statusKey: paused && status == 'active' ? 'paused' : status,
+                  progressLabel: status == 'active' && !paused
+                      ? tr(context, 'processing')
+                      : uf(context, 'Campaign progress', 'Campaign പുരോഗതി'),
+                  orderId: data['order_id'] as String?,
+                  link: data['link'] as String,
+                  countedLabel: '$counted/$requested ${tr(context, 'claims')}',
+                  progress: requested > 0
+                      ? (counted / requested).clamp(0.0, 1.0)
+                      : 0,
+                  details: [
+                    if (widget.reviewsBuilder == null)
+                      CampaignInsights(
+                        client: db,
+                        campaignId: data['id'] as String,
+                      ),
+                    widget.reviewsBuilder?.call(data['id'] as String) ??
+                        PendingReviews(
+                          key: ValueKey(data['id']),
+                          campaignId: data['id'] as String,
+                        ),
+                  ],
+                  actions: [
+                    if (widget.reviewsBuilder == null)
+                      FutureBuilder<bool>(
+                        future: supportEnabled,
+                        builder: (context, state) => state.data == true
+                            ? SupportReferenceButton(
+                                client: db,
+                                kind: 'campaign',
+                                id: data['id'] as String,
+                                enabledOverride: true,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    if (widget.reviewsBuilder == null &&
+                        data['status'] == 'active')
+                      TaskInstructionsEditor(
+                        client: db,
+                        campaignId: data['id'] as String,
+                        initial: data['task_instructions'] as String?,
+                      ),
+                    if (widget.reviewsBuilder == null)
+                      FutureBuilder<bool>(
+                        future: pauseEnabled,
+                        builder: (context, snapshot) =>
+                            snapshot.data == true || data['paused'] == true
+                            ? OutlinedButton.icon(
+                                onPressed: () async {
+                                  try {
+                                    await db.rpc(
+                                      'set_campaign_paused',
+                                      params: {
+                                        'p_campaign': data['id'],
+                                        'p_paused': data['paused'] != true,
+                                      },
+                                    );
+                                  } catch (_) {
+                                    if (context.mounted) {
+                                      toast(context, tr(context, 'error'));
+                                    }
+                                  }
+                                },
+                                icon: Icon(
+                                  paused
+                                      ? Icons.play_arrow_rounded
+                                      : Icons.pause_rounded,
+                                  size: 18,
                                 ),
-                              ),
-                            ),
-                            Chip(
-                              label: Text(
-                                data['paused'] == true &&
-                                        data['status'] == 'active'
-                                    ? uf(context, 'Paused', 'നിർത്തിവച്ചു')
-                                    : tr(context, data['status']),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (data['status'] == 'active' &&
-                            data['paused'] != true) ...[
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(tr(context, 'processing')),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        if (data['order_id'] is String)
-                          SelectableText(
-                            '${userText(context, 'Order ID', 'Order ID')}: ${data['order_id']}',
-                          ),
-                        const SizedBox(height: 8),
-                        Text(
-                          data['link'],
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 12),
-                        LinearProgressIndicator(
-                          value: (requested - remaining) / requested,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '${requested - remaining}/$requested ${tr(context, 'claims')}',
-                        ),
-                        if (widget.reviewsBuilder == null)
-                          FutureBuilder<bool>(
-                            future: supportEnabled,
-                            builder: (context, state) => state.data == true
-                                ? SupportReferenceButton(
-                                    client: db,
-                                    kind: 'campaign',
-                                    id: data['id'] as String,
-                                    enabledOverride: true,
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        if (widget.reviewsBuilder == null)
-                          CampaignInsights(
-                            client: db,
-                            campaignId: data['id'] as String,
-                          ),
-                        widget.reviewsBuilder?.call(data['id'] as String) ??
-                            PendingReviews(
-                              key: ValueKey(data['id']),
-                              campaignId: data['id'] as String,
-                            ),
-                        if (widget.reviewsBuilder == null &&
-                            data['status'] == 'active')
-                          TaskInstructionsEditor(
-                            client: db,
-                            campaignId: data['id'] as String,
-                            initial: data['task_instructions'] as String?,
-                          ),
-                        if (widget.reviewsBuilder == null)
-                          FutureBuilder<bool>(
-                            future: pauseEnabled,
-                            builder: (context, snapshot) =>
-                                snapshot.data == true || data['paused'] == true
-                                ? TextButton(
-                                    onPressed: () async {
-                                      try {
-                                        await db.rpc(
-                                          'set_campaign_paused',
-                                          params: {
-                                            'p_campaign': data['id'],
-                                            'p_paused': data['paused'] != true,
-                                          },
-                                        );
-                                      } catch (_) {
-                                        if (context.mounted) {
-                                          toast(context, tr(context, 'error'));
-                                        }
-                                      }
-                                    },
-                                    child: Text(
-                                      data['paused'] == true
-                                          ? uf(context, 'Resume', 'തുടരുക')
-                                          : uf(
-                                              context,
-                                              'Pause',
-                                              'താൽക്കാലികമായി നിർത്തുക',
-                                            ),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        if (widget.reviewsBuilder == null)
-                          FutureBuilder<bool>(
-                            future: copyEnabled,
-                            builder: (context, snapshot) =>
-                                snapshot.data == true
-                                ? TextButton(
-                                    onPressed: () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => CreateCampaign(
-                                          initialType: data['type'] as String,
-                                          copySource: data,
+                                label: Text(
+                                  data['paused'] == true
+                                      ? uf(context, 'Resume', 'തുടരുക')
+                                      : uf(
+                                          context,
+                                          'Pause',
+                                          'താൽക്കാലികമായി നിർത്തുക',
                                         ),
-                                      ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    if (widget.reviewsBuilder == null)
+                      FutureBuilder<bool>(
+                        future: copyEnabled,
+                        builder: (context, snapshot) => snapshot.data == true
+                            ? TextButton.icon(
+                                icon: const Icon(
+                                  Icons.content_copy_rounded,
+                                  size: 18,
+                                ),
+                                onPressed: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => CreateCampaign(
+                                      initialType: data['type'] as String,
+                                      copySource: data,
                                     ),
-                                    child: Text(
-                                      uf(
-                                        context,
-                                        'Copy campaign',
-                                        'Campaign copy ചെയ്യുക',
-                                      ),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        if (canCancel)
-                          TextButton(
-                            onPressed: () =>
-                                cancel(context, doc['id'] as String),
-                            child: Text(tr(context, 'cancelCampaign')),
-                          ),
-                      ],
-                    ),
-                  ),
+                                  ),
+                                ),
+                                label: Text(
+                                  uf(
+                                    context,
+                                    'Copy campaign',
+                                    'Campaign copy ചെയ്യുക',
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    if (canCancel)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Theme.of(context).colorScheme.error,
+                        ),
+                        onPressed: () => cancel(context, doc['id'] as String),
+                        icon: const Icon(Icons.cancel_outlined, size: 18),
+                        label: Text(tr(context, 'cancelCampaign')),
+                      ),
+                  ],
                 );
               },
             ),

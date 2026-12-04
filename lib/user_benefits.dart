@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'campaign_overview_card.dart';
 import 'user_localization.dart';
+import 'user_tokens.dart';
 import 'user_feature_usage.dart';
 
 Future<bool> benefitEnabled(SupabaseClient client, String key) async {
@@ -77,8 +79,25 @@ class CampaignInsights extends StatelessWidget {
       final seconds = data['average_review_seconds'] as num?;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Text(
-          '${userText(context, 'Approval rate', 'Approval നിരക്ക്')}: ${total == 0 ? '—' : '${(approved * 100 / total).toStringAsFixed(0)}%'} ($total) · ${userText(context, 'Average review', 'ശരാശരി review')}: ${seconds == null ? '—' : '${(seconds / 3600).toStringAsFixed(1)} h'}',
+        child: CampaignMetricGrid(
+          metrics: [
+            (
+              icon: Icons.insights_rounded,
+              color: userTeal,
+              label: userText(context, 'Approval rate', 'Approval നിരക്ക്'),
+              value: total == 0
+                  ? '—'
+                  : '${(approved * 100 / total).toStringAsFixed(0)}% ($total)',
+            ),
+            (
+              icon: Icons.timelapse_rounded,
+              color: const Color(0xff5732a1),
+              label: userText(context, 'Average review', 'ശരാശരി review'),
+              value: seconds == null
+                  ? '—'
+                  : '${(seconds / 3600).toStringAsFixed(1)} h',
+            ),
+          ],
         ),
       );
     },

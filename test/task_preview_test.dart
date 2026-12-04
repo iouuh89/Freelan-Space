@@ -302,19 +302,16 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(filter);
           await tester.pumpAndSettle();
+          final taskHeader = find.byWidgetPredicate(
+            (widget) => widget is EarnSectionHeader && widget.count != null,
+          );
           await tester.scrollUntilVisible(
-            find.byType(EarnSectionHeader),
+            taskHeader,
             -180,
             scrollable: find.byType(Scrollable).first,
           );
           await tester.pumpAndSettle();
-          expect(
-            tester
-                .widgetList<EarnSectionHeader>(find.byType(EarnSectionHeader))
-                .last
-                .count,
-            1,
-          );
+          expect(tester.widget<EarnSectionHeader>(taskHeader).count, 1);
           await tester.scrollUntilVisible(
             pending,
             180,

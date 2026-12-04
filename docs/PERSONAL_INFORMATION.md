@@ -4,7 +4,13 @@
 
 # Personal information
 
-The Profile menu opens a page with the authenticated account name, email, eight-digit public User ID, joined date, and a profile photo. The ID can be copied. Photos are private to the account, limited to static JPEG/PNG up to 512 KiB and 4096 pixels per dimension, and removed with the account. <!-- coderabbit-ai-generated:v1 -->
+The Profile menu opens a page with the authenticated account name, email, eight-digit public User ID, joined date, and a profile photo. The ID can be copied. <!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f184546239ad9ab6a87a989f3943a177b797346f745c8ad23263ef2b2b25045f -->
+
+The profile page reads only the account’s own photo. Photos are limited to static JPEG/PNG up to 5 MB and 4096 pixels per dimension and are removed with the account. With `20261204120000_campaign_owner_avatar.sql` applied, eligible signed-in members can see the campaign owner’s photo on published, active Earn task cards. The task endpoint is scoped by campaign ID and excludes paused, unpublished, completed, and cancelled campaigns and blocked owners. It returns only image data with file metadata stripped; the owner’s original upload and its existing private endpoint are unchanged.
+
+<!-- /coderabbit-ai-generated:v1 --> <!-- coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated-section:v1:c4ebe1d4ebec612cd3ec34f5e1320285439b8279ac3826209d84283dab1203f9 -->
 
