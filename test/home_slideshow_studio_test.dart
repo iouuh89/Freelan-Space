@@ -75,6 +75,14 @@ void main() {
       client.dispose();
     });
     final gateway = StudioGateway(client);
+    gateway.rows[0] = HomeSlide(
+      id: 'one',
+      kind: 'image',
+      title: 'Summer',
+      destination: 'wallet',
+      image: (await rootBundle.load('assets/design/brand_logo.png')).buffer
+          .asUint8List(),
+    );
     String? action;
     await tester.pumpWidget(
       MaterialApp(

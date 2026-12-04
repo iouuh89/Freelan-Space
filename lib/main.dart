@@ -20,6 +20,7 @@ import 'dart:convert';
 
 import 'design.dart';
 import 'home_slides.dart';
+import 'instagram_username_reports.dart';
 import 'getting_started.dart';
 import 'user_saved_login.dart';
 import 'delete_account.dart';
@@ -3101,8 +3102,6 @@ class Dashboard extends StatelessWidget {
     children: [
       HomeSlideshow(
         gateway: slideshowGateway,
-        onReferral: onReferrals,
-        onEarnings: onBrowse,
         onCampaignTarget: onSlideCampaign,
         onAction: (action) {
           switch (action) {
@@ -7578,6 +7577,20 @@ class _ProfileDetailsPageState extends State<ProfileDetailsPage> {
   void reload() => setState(() {
     data = widget.gateway.load(widget.uid);
   });
+  Future<void> reportUsername([String username = '']) async {
+    final gateway = widget.gateway;
+    if (gateway is! SupabaseProfileGateway) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InstagramUsernameReportsPage(
+          client: gateway.client,
+          username: username,
+        ),
+      ),
+    );
+  }
+
   Future<void> input() async {
     final value = await showDialog<String>(
       context: context,
@@ -7589,43 +7602,56 @@ class _ProfileDetailsPageState extends State<ProfileDetailsPage> {
       toast(context, tr(context, 'proofBadHandle'));
       return;
     }
+    var checked = false;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          uf(
-            context,
-            'Confirm Instagram username',
-            'Instagram username സ്ഥിരീകരിക്കുക',
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, update) => AlertDialog(
+          title: Text(
+            uf(
+              context,
+              'Confirm Instagram username',
+              'Instagram username സ്ഥിരീകരിക്കുക',
+            ),
           ),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('@$username', textDirection: TextDirection.ltr),
-              const SizedBox(height: 12),
-              Text(
-                uf(
-                  context,
-                  'Only add your own Instagram account. Do not use another person’s username. If the owner reports it, your account may be blocked. Once added, this username cannot be edited or deleted.',
-                  'നിങ്ങളുടെ സ്വന്തം Instagram account മാത്രം ചേർക്കുക. മറ്റൊരാളുടെ username ഉപയോഗിക്കരുത്. ഉടമ റിപ്പോർട്ട് ചെയ്താൽ നിങ്ങളുടെ account block ചെയ്യപ്പെടാം. ചേർത്ത ശേഷം username edit ചെയ്യാനോ delete ചെയ്യാനോ കഴിയില്ല.',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('@$username', textDirection: TextDirection.ltr),
+                const SizedBox(height: 12),
+                Text(
+                  uf(
+                    context,
+                    'Only add your own Instagram account. Do not use another person’s username. If an ownership report is approved, the verified owner can claim the username. Once added, a username cannot be edited or deleted by the account user.',
+                    'നിങ്ങളുടെ സ്വന്തം Instagram account മാത്രം ചേർക്കുക. മറ്റൊരാളുടെ username ഉപയോഗിക്കരുത്. ഉടമയുടെ റിപ്പോർട്ട് അംഗീകരിച്ചാൽ അവർക്ക് username ചേർക്കാം. ചേർത്ത username edit ചെയ്യാനോ delete ചെയ്യാനോ കഴിയില്ല.',
+                  ),
                 ),
-              ),
-            ],
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: checked,
+                  onChanged: (value) => update(() => checked = value == true),
+                  title: Text(
+                    uf(context, 'Username confirmed', 'Username സ്ഥിരീകരിച്ചു'),
+                  ),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(tr(context, 'cancel')),
+            ),
+            FilledButton(
+              onPressed: checked
+                  ? () => Navigator.pop(dialogContext, true)
+                  : null,
+              child: Text(tr(context, 'yesConfirm')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(tr(context, 'cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(tr(context, 'yesConfirm')),
-          ),
-        ],
       ),
     );
     if (confirmed != true || !mounted) return;
@@ -7639,10 +7665,47 @@ class _ProfileDetailsPageState extends State<ProfileDetailsPage> {
       reload();
     } catch (e) {
       if (mounted) {
-        final message = e is PostgrestException && e.code == '23505'
-            ? tr(context, 'duplicateAccount')
-            : friendlyError(context, e);
-        toast(context, message);
+        if (e is PostgrestException &&
+            e.code == '23505' &&
+            widget.gateway is SupabaseProfileGateway) {
+          final report = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: Text(tr(context, 'duplicateAccount')),
+              content: Text(
+                uf(
+                  context,
+                  'If @$username belongs to you, report it with a screenshot and screen recording.',
+                  '@$username നിങ്ങളുടേതാണെങ്കിൽ screenshot-ഉം screen recording-ഉം നൽകി റിപ്പോർട്ട് ചെയ്യുക.',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(tr(context, 'cancel')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, true),
+                  child: Text(
+                    uf(
+                      context,
+                      'Report username',
+                      'Username റിപ്പോർട്ട് ചെയ്യുക',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (report == true && mounted) await reportUsername(username);
+        } else {
+          toast(
+            context,
+            e is PostgrestException && e.code == '23505'
+                ? tr(context, 'duplicateAccount')
+                : friendlyError(context, e),
+          );
+        }
       }
     }
   }
@@ -8106,6 +8169,18 @@ class _ProfileDetailsPageState extends State<ProfileDetailsPage> {
                 icon: const Icon(Icons.add_circle),
                 label: Text(tr(context, 'addAccount')),
               ),
+              if (widget.gateway is SupabaseProfileGateway)
+                TextButton.icon(
+                  onPressed: () => reportUsername(),
+                  icon: const Icon(Icons.flag_outlined),
+                  label: Text(
+                    uf(
+                      context,
+                      'Report a linked username',
+                      'ചേർത്ത username റിപ്പോർട്ട് ചെയ്യുക',
+                    ),
+                  ),
+                ),
               if (info.usernames.isEmpty)
                 GrowthEmpty(
                   art: 'accounts',
