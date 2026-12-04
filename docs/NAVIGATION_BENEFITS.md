@@ -16,7 +16,19 @@ Device sign-out deletes the selected session, its refresh tokens and session-lin
 
 <!-- /coderabbit-ai-generated:v1 -->
 
-Referral links open a public landing page with an app link, referral code and the administrator's published download URL. If the app is installed, the app asks the user to confirm and verifies the existing security PIN before applying the code. After a fresh install, reopen the original link or enter the code in Profile; automatic post-install attribution is not provided. Notification shortcuts open the relevant history or section; notification payloads do not currently identify an individual submission.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:8e7b113feacf15f818f6131b85835a438180930506db4de680fdfd6082675f0b -->
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:98e57d466d6f60ac61e1f2f485791d67458053a5a6539bd2ba9e99aa8f04f669 -->
+
+The referral redirect update was deployed to Supabase project `stpxbshwdiupigymakfy` on 2026-12-04 as `referral-landing` version 2. Shared referral URLs go directly to the administrator’s published APK, including links shared by older clients.
+
+<!-- /coderabbit-ai-generated:v1 --> The default Supabase domain delivers HTML as plain text, so this download link replaces the previous landing page and its **Open app** button. Keep the referral code from the invitation and apply it in **Profile → Referral program → Enter a referral code** after signing in. The existing security PIN confirmation still applies. If the download URL is unavailable, the endpoint displays the code and manual steps. Automatic post-install attribution is not provided.
+
+<!-- /coderabbit-ai-generated:v1 --> Notification shortcuts open the relevant history or section; notification payloads do not currently identify an individual submission.
 
 ## Rollout
 
