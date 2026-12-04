@@ -259,7 +259,7 @@ void main() {
       find.descendant(of: builtin, matching: find.text('Delete')),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('permanently?'), findsOneWidget);
+    expect(find.textContaining('recycle bin?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(gateway.rows.length, 3);
@@ -289,6 +289,10 @@ void main() {
     final custom = find
         .ancestor(of: find.text('Custom slide'), matching: find.byType(Card))
         .first;
+    await tester.ensureVisible(
+      find.descendant(of: custom, matching: find.text('Delete')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(of: custom, matching: find.text('Delete')),
     );

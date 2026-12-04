@@ -2606,6 +2606,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     bool fromNotifications = false,
     String? notificationId,
     String? target,
+    bool fromSlide = false,
   }) async {
     if (!{
       'tasks',
@@ -2617,7 +2618,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       return;
     }
     try {
-      if (!await benefitEnabled(db, 'notification_shortcuts') || !mounted) {
+      if ((!fromSlide && !await benefitEnabled(db, 'notification_shortcuts')) ||
+          !mounted) {
         return;
       }
     } catch (_) {
@@ -2947,6 +2949,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       uid: widget.user.id,
       benefitsClient: db,
       slideshowGateway: HomeSlidesGateway(db),
+      onSlideCampaign: (id) =>
+          unawaited(openAdminAction('tasks', target: id, fromSlide: true)),
       onReferrals: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ProfileDetailsPage(
@@ -3080,7 +3084,9 @@ class Dashboard extends StatelessWidget {
     this.onReferrals,
     this.onCampaigns,
     this.onWallet,
+    this.onSlideCampaign,
   });
+  final ValueChanged<String>? onSlideCampaign;
   final Stream<List<Map<String, dynamic>>>? balanceStream;
   final Stream<List<Map<String, dynamic>>>? historyStream;
   final ValueChanged<String>? onBrowseType;
@@ -3097,6 +3103,7 @@ class Dashboard extends StatelessWidget {
         gateway: slideshowGateway,
         onReferral: onReferrals,
         onEarnings: onBrowse,
+        onCampaignTarget: onSlideCampaign,
         onAction: (action) {
           switch (action) {
             case 'tasks':

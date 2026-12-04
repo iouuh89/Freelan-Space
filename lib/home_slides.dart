@@ -23,10 +23,13 @@ class HomeSlide {
     this.destination = 'none',
     this.viewers = 0,
     this.clickers = 0,
+    this.imageMl,
+    this.mimeMl,
+    this.campaignId,
   });
   final String id, kind, title;
-  final Uint8List? image;
-  final String? mime;
+  final Uint8List? image, imageMl;
+  final String? mime, mimeMl, campaignId;
   final bool enabled, isDraft;
   final DateTime? startsAt, endsAt;
   final String destination;
@@ -45,7 +48,41 @@ class HomeSlide {
     destination: data['destination'] as String? ?? 'none',
     viewers: (data['viewers'] as num?)?.toInt() ?? 0,
     clickers: (data['clickers'] as num?)?.toInt() ?? 0,
+    imageMl: imageMl,
+    mimeMl: mimeMl,
+    campaignId: campaignId,
   );
+
+  Future<HomeSlide> withAdvanced(Map<String, dynamic> data) async {
+    Uint8List? ml;
+    final encoded = data['image_ml_base64'] as String?;
+    if (encoded != null && encoded.length <= 699052) {
+      try {
+        ml = base64Decode(encoded);
+        await validateEvidenceImage(ml);
+      } catch (_) {
+        ml = null;
+      }
+    }
+    return HomeSlide(
+      id: id,
+      kind: kind,
+      title: title,
+      image: image,
+      mime: mime,
+      enabled: enabled,
+      isDraft: isDraft,
+      startsAt: startsAt,
+      endsAt: endsAt,
+      destination: destination,
+      viewers: viewers,
+      clickers: clickers,
+      imageMl: ml,
+      mimeMl: data['mime_ml'] as String?,
+      campaignId: data['campaign_id'] as String?,
+    );
+  }
+
   static const defaults = [
     HomeSlide(
       id: '00000000-0000-4000-8000-000000000001',
@@ -106,9 +143,25 @@ class HomeSlidesGateway {
         for (final row in details)
           row['id'] as String: Map<String, dynamic>.from(row as Map),
       };
-      return [
+      final detailed = [
         for (final slide in slides) slide.withDetails(byId[slide.id] ?? {}),
       ];
+      try {
+        final advanced = await client.rpc(
+          admin ? 'admin_home_slide_advanced' : 'home_slide_advanced',
+        ) as List;
+        final extras = {
+          for (final row in advanced)
+            row['id'] as String: Map<String, dynamic>.from(row as Map),
+        };
+        return [
+          for (final slide in detailed)
+            await slide.withAdvanced(extras[slide.id] ?? {}),
+        ];
+      } catch (_) {
+        // Older deployments continue to display the original slide content.
+        return detailed;
+      }
     } catch (_) {
       if (admin) rethrow;
       // Existing clients and projects can still show the original slides.
@@ -167,6 +220,64 @@ class HomeSlidesGateway {
     );
   }
 
+  Future<void> updateAdvanced(
+    HomeSlide slide, {
+    required String title,
+    Uint8List? image,
+    String? mime,
+    required bool draft,
+    required bool enabled,
+    DateTime? startsAt,
+    DateTime? endsAt,
+    required String destination,
+    Uint8List? imageMl,
+    String? mimeMl,
+    required bool clearMl,
+    String? campaignId,
+  }) async {
+    if (image != null) await validateEvidenceImage(image);
+    if (imageMl != null) await validateEvidenceImage(imageMl);
+    await client.rpc(
+      'admin_update_home_slide_advanced',
+      params: {
+        'p_id': slide.id,
+        'p_title': title,
+        'p_mime': mime,
+        'p_base64': image == null ? null : base64Encode(image),
+        'p_draft': draft,
+        'p_enabled': enabled,
+        'p_starts_at': startsAt?.toUtc().toIso8601String(),
+        'p_ends_at': endsAt?.toUtc().toIso8601String(),
+        'p_destination': destination,
+        'p_ml_mime': mimeMl,
+        'p_ml_base64': imageMl == null ? null : base64Encode(imageMl),
+        'p_clear_ml': clearMl,
+        'p_campaign': campaignId,
+      },
+    );
+  }
+
+  Future<void> duplicate(HomeSlide slide) async =>
+      client.rpc('admin_duplicate_home_slide', params: {'p_id': slide.id});
+  Future<List<Map<String, dynamic>>> recycled() async =>
+      (await client.rpc('admin_recycled_home_slides') as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+  Future<void> restore(String id) async =>
+      client.rpc('admin_restore_home_slide', params: {'p_id': id});
+  Future<void> purge(String id) async =>
+      client.rpc('admin_purge_home_slide', params: {'p_id': id});
+  Future<Map<String, Map<String, dynamic>>> report(int days) async {
+    final rows = await client.rpc(
+      'admin_home_slide_report',
+      params: {'p_days': days},
+    ) as List;
+    return {
+      for (final row in rows)
+        row['id'] as String: Map<String, dynamic>.from(row as Map),
+    };
+  }
+
   Future<void> reorder(List<HomeSlide> slides) async => client.rpc(
     'admin_reorder_home_slides',
     params: {'p_ids': slides.map((s) => s.id).toList()},
@@ -202,11 +313,15 @@ class HomeSlideArt extends StatelessWidget {
   final HomeSlide slide;
   @override
   Widget build(BuildContext context) {
-    if (slide.image != null) {
+    final localizedImage =
+        Localizations.maybeLocaleOf(context)?.languageCode == 'ml'
+        ? slide.imageMl ?? slide.image
+        : slide.image;
+    if (localizedImage != null) {
       return ColoredBox(
         color: const Color(0xffede8fa),
         child: Image.memory(
-          slide.image!,
+          localizedImage,
           semanticLabel: slide.title,
           fit: BoxFit.cover,
           gaplessPlayback: true,
@@ -324,11 +439,12 @@ class HomeSlideshow extends StatefulWidget {
     this.onReferral,
     this.onEarnings,
     this.onAction,
+    this.onCampaignTarget,
   });
   final HomeSlidesGateway? gateway;
   final Future<List<HomeSlide>> Function()? load;
   final VoidCallback? onReferral, onEarnings;
-  final ValueChanged<String>? onAction;
+  final ValueChanged<String>? onAction, onCampaignTarget;
   @override
   State<HomeSlideshow> createState() => _HomeSlideshowState();
 }
@@ -435,6 +551,10 @@ class _HomeSlideshowState extends State<HomeSlideshow>
                     ? widget.onReferral
                     : s.kind == 'earnings'
                     ? widget.onEarnings
+                    : s.destination == 'tasks' &&
+                          s.campaignId != null &&
+                          widget.onCampaignTarget != null
+                    ? () => widget.onCampaignTarget!(s.campaignId!)
                     : s.destination != 'none' && widget.onAction != null
                     ? () => widget.onAction!(s.destination)
                     : null;
