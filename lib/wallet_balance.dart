@@ -3,6 +3,7 @@ import 'design.dart';
 import 'user_tokens.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -213,27 +214,47 @@ class _WalletBalanceState extends State<WalletBalance>
               AnimatedBuilder(
                 animation: counter,
                 builder: (context, _) {
-                  final message = !revealed
-                      ? '••••'
-                      : failed
-                      ? text(
-                          'Unable to load balance. Try again later.',
-                          'Balance ലഭിച്ചില്ല. പിന്നീട് വീണ്ടും ശ്രമിക്കുക.',
-                        )
-                      : unavailable
-                      ? text('Balance unavailable', 'Balance ലഭ്യമല്ല')
-                      : balance == null
-                      ? '••••'
-                      : '${(from + (target - from) * Curves.easeOutCubic.transform(counter.value)).round()} ${text('Coins', 'കോയിനുകൾ')}';
-                  return Text(
-                    message,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: failed || unavailable ? 15 : 30,
-                      height: 1.3,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -.5,
-                    ),
+                  final amountStyle = TextStyle(
+                    color: Colors.white,
+                    fontSize: failed || unavailable ? 15 : 30,
+                    height: 1.3,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -.5,
+                  );
+                  if (!revealed || failed || unavailable || balance == null) {
+                    return Text(
+                      !revealed
+                          ? '••••'
+                          : failed
+                          ? text(
+                              'Unable to load balance. Try again later.',
+                              'Balance ലഭിച്ചില്ല. പിന്നീട് വീണ്ടും ശ്രമിക്കുക.',
+                            )
+                          : unavailable
+                          ? text('Balance unavailable', 'Balance ലഭ്യമല്ല')
+                          : '••••',
+                      style: amountStyle,
+                    );
+                  }
+                  final amount =
+                      (from +
+                              (target - from) *
+                                  Curves.easeOutCubic.transform(counter.value))
+                          .round();
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '$amount',
+                          semanticsLabel:
+                              '$amount ${text('Coins', 'കോയിനുകൾ')}',
+                          style: amountStyle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const ExcludeSemantics(child: _FlippingCoin()),
+                    ],
                   );
                 },
               ),
@@ -415,6 +436,83 @@ class _WalletBalanceState extends State<WalletBalance>
             ),
           ),
       ],
+    ),
+  );
+}
+
+class _FlippingCoin extends StatefulWidget {
+  const _FlippingCoin();
+
+  @override
+  State<_FlippingCoin> createState() => _FlippingCoinState();
+}
+
+class _FlippingCoinState extends State<_FlippingCoin>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _flip = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 650),
+  );
+  Timer? _timer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      _timer?.cancel();
+      _timer = null;
+      _flip.reset();
+    } else {
+      _timer ??= Timer.periodic(
+        const Duration(seconds: 4),
+        (_) => _flip.forward(from: 0),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _flip.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _flip,
+    child: Container(
+      width: 29,
+      height: 29,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xffffea99), Color(0xffedaa31)],
+        ),
+        border: Border.all(color: const Color(0xfffff0b8)),
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(color: const Color(0xff9c5c12)),
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(
+          Icons.star_rounded,
+          size: 15,
+          color: Color(0xff744409),
+        ),
+      ),
+    ),
+    builder: (context, child) => Transform(
+      key: const ValueKey('wallet-balance-coin'),
+      alignment: Alignment.center,
+      transform: Matrix4.identity()
+        ..setEntry(3, 2, 0.008)
+        ..rotateY(2 * math.pi * Curves.easeInOut.transform(_flip.value)),
+      child: child,
     ),
   );
 }

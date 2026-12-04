@@ -1,11 +1,99 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:growth_circle/campaign_overview_card.dart';
 import 'package:growth_circle/main.dart';
 
 void main() {
+  testWidgets(
+    'campaign card keeps stats and order copy usable on narrow screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: growthTheme(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                CampaignOverviewCard(
+                  title: 'Follow',
+                  icon: Icons.person_add_alt_1,
+                  status: 'Active',
+                  statusKey: 'active',
+                  progressLabel: 'In progress',
+                  orderId: '794401288687',
+                  link: 'https://instagram.com/example/',
+                  countedLabel: '1/3 counted',
+                  progress: 1 / 3,
+                  details: const [
+                    CampaignMetricGrid(
+                      metrics: [
+                        (
+                          icon: Icons.schedule,
+                          color: Colors.brown,
+                          label: 'Awaiting review',
+                          value: '0',
+                        ),
+                        (
+                          icon: Icons.check_circle_outline,
+                          color: Colors.teal,
+                          label: 'Approved',
+                          value: '1',
+                        ),
+                        (
+                          icon: Icons.cancel_outlined,
+                          color: Colors.red,
+                          label: 'Rejected',
+                          value: '0',
+                        ),
+                      ],
+                    ),
+                  ],
+                  actions: [
+                    TextButton(
+                      onPressed: () {},
+                      child: const Text('Copy campaign'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('33%'), findsOneWidget);
+      expect(find.text('Awaiting review'), findsOneWidget);
+      expect(find.text('Copy campaign'), findsOneWidget);
+      await tester.tap(find.byTooltip('Copy order ID'));
+      await tester.pump();
+      expect(copied, '794401288687');
+      expect(find.text('Order ID copied'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'category pages retain order IDs, cancellation and status filters',
     (tester) async {

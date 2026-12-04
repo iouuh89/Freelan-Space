@@ -396,6 +396,18 @@ class _PersonalInformationPageState extends State<PersonalInformationPage> {
                   label: Text(_t(context, 'Change photo', 'ഫോട്ടോ മാറ്റുക')),
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  _t(
+                    context,
+                    'Signed-in members can see your profile photo on your published, active task cards.',
+                    'പ്രസിദ്ധീകരിച്ച active task കാർഡുകളിൽ സൈൻ ഇൻ ചെയ്തവർക്ക് നിങ്ങളുടെ പ്രൊഫൈൽ ഫോട്ടോ കാണാം.',
+                  ),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
               if (photoError != null)
                 Text(photoError!, textAlign: TextAlign.center),
               if (loading || busy) const LinearProgressIndicator(),
