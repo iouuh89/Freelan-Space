@@ -436,24 +436,22 @@ class HomeSlideshow extends StatefulWidget {
     super.key,
     this.gateway,
     this.load,
-    this.onReferral,
-    this.onEarnings,
     this.onAction,
     this.onCampaignTarget,
   });
   final HomeSlidesGateway? gateway;
   final Future<List<HomeSlide>> Function()? load;
-  final VoidCallback? onReferral, onEarnings;
   final ValueChanged<String>? onAction, onCampaignTarget;
   @override
   State<HomeSlideshow> createState() => _HomeSlideshowState();
 }
 
 class _HomeSlideshowState extends State<HomeSlideshow>
-    with WidgetsBindingObserver {
-  late List<HomeSlide> slides;
-  bool hasLoaded = false;
-  final controller = PageController();
+    with WidgetsBindingObserver, AutomaticKeepAliveClientMixin {
+  List<HomeSlide> slides = [];
+  @override
+  bool get wantKeepAlive => true;
+  final controller = PageController(keepPage: false);
   Timer? cycle, refresh;
   int current = 0;
   bool loading = false;
@@ -461,9 +459,6 @@ class _HomeSlideshowState extends State<HomeSlideshow>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    slides = widget.gateway == null && widget.load == null
-        ? HomeSlide.defaults
-        : [];
     reload();
     cycle = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted &&
@@ -492,12 +487,17 @@ class _HomeSlideshowState extends State<HomeSlideshow>
     if (loading || (widget.load == null && widget.gateway == null)) return;
     loading = true;
     try {
-      final updated = await (widget.load?.call() ?? widget.gateway!.load());
+      final loaded = await (widget.load?.call() ?? widget.gateway!.load());
+      final updated = loaded
+          .where(
+            (slide) =>
+                slide.kind == 'image' && slide.enabled && slide.image != null,
+          )
+          .toList();
       if (!mounted) return;
       setState(() {
         slides = updated;
         current = 0;
-        hasLoaded = true;
       });
       if (controller.hasClients && updated.isNotEmpty) controller.jumpToPage(0);
       if (updated.isNotEmpty &&
@@ -505,8 +505,7 @@ class _HomeSlideshowState extends State<HomeSlideshow>
         _record(updated.first, 'view');
       }
     } catch (_) {
-      // On first load, bundled slides remain available without the service.
-      if (mounted && !hasLoaded) setState(() => slides = HomeSlide.defaults);
+      // Retain the last successful list when a refresh fails.
     } finally {
       loading = false;
     }
@@ -527,6 +526,7 @@ class _HomeSlideshowState extends State<HomeSlideshow>
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (slides.isEmpty) return const SizedBox.shrink();
     return Column(
       children: [
@@ -547,13 +547,10 @@ class _HomeSlideshowState extends State<HomeSlideshow>
               },
               itemBuilder: (context, i) {
                 final s = slides[i];
-                final onTap = s.kind == 'referral'
-                    ? widget.onReferral
-                    : s.kind == 'earnings'
-                    ? widget.onEarnings
-                    : s.destination == 'tasks' &&
-                          s.campaignId != null &&
-                          widget.onCampaignTarget != null
+                final onTap =
+                    s.destination == 'tasks' &&
+                        s.campaignId != null &&
+                        widget.onCampaignTarget != null
                     ? () => widget.onCampaignTarget!(s.campaignId!)
                     : s.destination != 'none' && widget.onAction != null
                     ? () => widget.onAction!(s.destination)

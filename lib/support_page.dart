@@ -1,4 +1,5 @@
 import 'admin_destination.dart';
+import 'admin_support_reference.dart';
 import 'user_page_canvas.dart';
 
 import 'dart:async';
@@ -397,12 +398,22 @@ class _SupportConversationState extends State<SupportConversation>
                                 color: mine ? Colors.white70 : growthPurple,
                               ),
                             ),
-                            SelectableText(
-                              '${item['body']}',
-                              style: TextStyle(
-                                color: mine ? Colors.white : growthInk,
+                            if (widget.admin &&
+                                item['is_admin'] != true &&
+                                supportReferences('${item['body']}').isNotEmpty)
+                              AdminSupportMessageBody(
+                                text: '${item['body']}',
+                                style: const TextStyle(color: growthInk),
+                                client: widget.client,
+                                ticket: widget.id,
+                              )
+                            else
+                              SelectableText(
+                                '${item['body']}',
+                                style: TextStyle(
+                                  color: mine ? Colors.white : growthInk,
+                                ),
                               ),
-                            ),
                             if (timestamp != null)
                               Text(
                                 '${timestamp.day}/${timestamp.month}/${timestamp.year} ${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}',

@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:growth_circle/admin_home_slides.dart';
 import 'package:growth_circle/home_slides.dart';
-import 'package:growth_circle/main.dart' show growthTheme;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class FakeSlides extends HomeSlidesGateway {
@@ -51,67 +50,65 @@ class FakeSlides extends HomeSlidesGateway {
 }
 
 void main() {
-  testWidgets('home slides navigate, rotate, and honor disabled motion', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(320, 640);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    var referral = 0, earn = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: growthTheme(),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(2)),
-          child: child!,
-        ),
-        home: Scaffold(
-          body: HomeSlideshow(
-            onReferral: () => referral++,
-            onEarnings: () => earn++,
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.text('Invite friends'), findsOneWidget);
-    await tester.tap(find.text('Invite friends'));
-    expect(referral, 1);
-    await tester.drag(find.byType(PageView), const Offset(-280, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Earn from tasks'), findsOneWidget);
-    await tester.tap(find.text('Earn from tasks'));
-    expect(earn, 1);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-  });
   testWidgets(
-    'slideshow refreshes admin changes and pauses for reduced motion',
+    'only published images appear and survive scroll and failed refresh',
     (tester) async {
-      var visible = <HomeSlide>[...HomeSlide.defaults];
+      final image = (await rootBundle.load('assets/design/brand_logo.png'))
+          .buffer
+          .asUint8List();
+      final adminSlide = HomeSlide(
+        id: 'published',
+        kind: 'image',
+        title: 'Published banner',
+        image: image,
+      );
+      var loads = 0;
+      var offline = true;
+      var cleared = false;
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
       await tester.pumpWidget(
         MaterialApp(
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(disableAnimations: true),
-            child: child!,
-          ),
           home: Scaffold(
-            body: HomeSlideshow(load: () async => List.of(visible)),
+            body: ListView(
+              controller: scroll,
+              children: [
+                HomeSlideshow(
+                  load: () async {
+                    loads++;
+                    if (offline) throw StateError('Offline');
+                    return [...HomeSlide.defaults, if (!cleared) adminSlide];
+                  },
+                ),
+                const SizedBox(height: 4000),
+              ],
+            ),
           ),
         ),
       );
       await tester.pump();
-      expect(find.text('Invite friends'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 8));
-      expect(find.text('Invite friends'), findsOneWidget);
-      visible = [HomeSlide.defaults.last];
+      expect(find.byType(PageView), findsNothing);
+      offline = false;
       await tester.pump(const Duration(seconds: 60));
       await tester.pump();
-      expect(find.text('Earn from tasks'), findsOneWidget);
-      expect(find.text('Invite friends'), findsNothing);
-      visible = [];
+      expect(find.byType(HomeSlideArt), findsOneWidget);
+      expect(
+        tester.widget<HomeSlideArt>(find.byType(HomeSlideArt)).slide,
+        same(adminSlide),
+      );
+      offline = true;
+      scroll.jumpTo(3300);
+      await tester.pump();
+      expect(find.byType(HomeSlideArt), findsNothing);
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(loads, 2);
+      expect(find.byType(HomeSlideArt), findsOneWidget);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pump();
+      expect(find.byType(HomeSlideArt), findsOneWidget);
+      offline = false;
+      cleared = true;
       await tester.pump(const Duration(seconds: 60));
       await tester.pump();
       expect(find.byType(PageView), findsNothing);

@@ -1,3 +1,4 @@
+import 'instagram_username_reports.dart';
 import 'admin_real_name_verification.dart';
 import 'admin_user_benefits.dart';
 import 'admin_campaign_plan.dart';
@@ -67,6 +68,10 @@ const labels = <String, List<String>>{
   ],
   'walletsManagement': ['Wallets Management', 'Wallets Management'],
   'socialLinks': ['Official social links', 'Official social links'],
+  'instagramReports': [
+    'Instagram username reports',
+    'Instagram username റിപ്പോർട്ടുകൾ',
+  ],
   'realName': ['Real name requests', 'പേര് പരിശോധന അപേക്ഷകൾ'],
   'users': ['Users', 'ഉപയോക്താക്കൾ'],
   'workspace': ['ADMIN WORKSPACE', 'ADMIN WORKSPACE'],
@@ -4713,6 +4718,10 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
       client: (widget.gateway as SupabaseAdminGateway).client,
       canEdit: role == 'editor',
     ),
+    'instagramReports' => AdminInstagramUsernameReportsPage(
+      client: (widget.gateway as SupabaseAdminGateway).client,
+      canEdit: role == 'editor',
+    ),
     'realName' => AdminRealNameVerificationPage(
       client: (widget.gateway as SupabaseAdminGateway).client,
       canEdit: role == 'editor',
@@ -4778,6 +4787,7 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
       [
         ('users', Icons.people_outline),
         ('realName', Icons.verified_user_outlined),
+        ('instagramReports', Icons.alternate_email),
         ('operations', Icons.support_agent_outlined),
         ('deletedAccounts', Icons.inventory_2_outlined),
       ],
@@ -4827,6 +4837,7 @@ class _AdminDesktopConsoleState extends State<AdminDesktopConsole> {
     'activity' ||
     'alerts' ||
     'roles' => widget.gateway is AdminWorkspaceGateway,
+    'instagramReports' ||
     'realName' ||
     'operations' ||
     'deletedAccounts' ||

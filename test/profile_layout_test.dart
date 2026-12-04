@@ -360,6 +360,12 @@ void main() {
       find.textContaining('Only add your own Instagram account'),
       findsOneWidget,
     );
+    final confirm = find.widgetWithText(FilledButton, words['yesConfirm']![0]);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tester.ensureVisible(find.text('Username confirmed'));
+    await tester.tap(find.text('Username confirmed'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
     await tester.tap(find.text(words['yesConfirm']![0]));
     await tester.pumpAndSettle();
     expect(find.text('@second'), findsOneWidget);
