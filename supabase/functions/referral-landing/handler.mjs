@@ -1,25 +1,55 @@
-const html = (text) => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const headers = {
-  'content-type': 'text/html; charset=utf-8',
+  'content-type': 'text/plain; charset=utf-8',
   'cache-control': 'no-store',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
 };
+
 export function createHandler({ readDownload }) {
   return async (request) => {
-    if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: {allow:'GET'} });
+    const head = request.method === 'HEAD';
+    if (!head && request.method !== 'GET') {
+      return new Response('Method not allowed', {
+        status: 405,
+        headers: { ...headers, allow: 'GET, HEAD' },
+      });
+    }
+
     const url = new URL(request.url);
     const codes = url.searchParams.getAll('code');
-    const code = codes.length === 1 ? codes[0].toUpperCase() : '';
-    if (!/^[A-Z]{4}[0-9]{3}$/.test(code)) return new Response('Invalid referral link', {status: 400, headers});
-    let download = null;
+    if (codes.length !== 1 || !/^[A-Za-z]{4}[0-9]{3}$/.test(codes[0])) {
+      return new Response(head ? null : 'Invalid referral link', {
+        status: 400,
+        headers,
+      });
+    }
+    const code = codes[0].toUpperCase();
+
+    let download;
     try {
       const candidate = await readDownload();
-      const parsed = new URL(candidate);
-      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) download = parsed.href;
-    } catch (_) { /* The code and open-app link remain useful if download is unavailable. */ }
-    const open = `space.freelan.app://referral?code=${encodeURIComponent(code)}`;
-    return new Response(`<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Freelan Space invitation</title><style>body{font:16px system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}a{display:inline-block;padding:.8rem 1rem;margin:.5rem .5rem .5rem 0;background:#693db4;color:white;border-radius:.5rem;text-decoration:none}strong{font-size:1.4rem}</style></head><body><h1>Freelan Space invitation</h1><p>Your referral code: <strong>${html(code)}</strong></p><a href="${html(open)}">Open app</a>${download ? `<a href="${html(download)}">Download app</a>` : ''}<p>After installing the app, return to this link and tap Open app, or enter the code in your profile after signing in.</p></body></html>`, {status: 200, headers});
+      if (typeof candidate === 'string' && candidate.length <= 2048 && !/[\s\\]/.test(candidate)) {
+        download = new URL(candidate);
+      }
+    } catch (_) {
+      // Keep the code usable if the release configuration is unavailable.
+    }
+
+    if (download?.protocol === 'https:' && !download.username && !download.password &&
+        !/(^|\/)referral-landing\/?$/.test(download.pathname)) {
+      // The default Supabase domain rewrites HTML to plain text. A redirect
+      // works on that domain and keeps already-shared invitation URLs valid.
+      return new Response(null, {
+        status: 302,
+        headers: { ...headers, location: download.href },
+      });
+    }
+
+    return new Response(head ? null : [
+      'Freelan Space invitation',
+      `Referral code: ${code}`,
+      'The app download is currently unavailable. If you already have the app,',
+      'sign in and open Profile → Referral program → Enter a referral code.',
+    ].join('\n'), { status: 503, headers });
   };
 }
