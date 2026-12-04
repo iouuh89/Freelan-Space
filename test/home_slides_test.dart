@@ -321,6 +321,14 @@ void main() {
     expect(find.text('Add slide'), findsNothing);
     expect(find.text('Hide'), findsNothing);
     expect(find.text('Delete'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Download'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Download'), findsWidgets);
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Hide'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
   });
 }

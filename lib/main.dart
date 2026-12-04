@@ -2933,6 +2933,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       onCampaigns: () => setState(() {
         selected = 2;
       }),
+      onWallet: () => Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => CoinHistoryPage(uid: widget.user.id),
+        ),
+      ),
       onBrowseType: (type) => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => TaskCategoryPage(uid: widget.user.id, type: type),
@@ -3073,12 +3079,13 @@ class Dashboard extends StatelessWidget {
     this.benefitsClient,
     this.onReferrals,
     this.onCampaigns,
+    this.onWallet,
   });
   final Stream<List<Map<String, dynamic>>>? balanceStream;
   final Stream<List<Map<String, dynamic>>>? historyStream;
   final ValueChanged<String>? onBrowseType;
   final VoidCallback onBrowse;
-  final VoidCallback? onReferrals, onCampaigns;
+  final VoidCallback? onReferrals, onCampaigns, onWallet;
   final HomeSlidesGateway? slideshowGateway;
   final SupabaseClient? benefitsClient;
   final String uid;
@@ -3090,6 +3097,18 @@ class Dashboard extends StatelessWidget {
         gateway: slideshowGateway,
         onReferral: onReferrals,
         onEarnings: onBrowse,
+        onAction: (action) {
+          switch (action) {
+            case 'tasks':
+              onBrowse();
+            case 'campaigns':
+              onCampaigns?.call();
+            case 'wallet':
+              onWallet?.call();
+            case 'referrals':
+              onReferrals?.call();
+          }
+        },
       ),
       const SizedBox(height: 14),
       BalanceCard(
