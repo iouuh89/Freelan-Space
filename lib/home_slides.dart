@@ -17,11 +17,35 @@ class HomeSlide {
     this.image,
     this.mime,
     this.enabled = true,
+    this.isDraft = false,
+    this.startsAt,
+    this.endsAt,
+    this.destination = 'none',
+    this.viewers = 0,
+    this.clickers = 0,
   });
   final String id, kind, title;
   final Uint8List? image;
   final String? mime;
-  final bool enabled;
+  final bool enabled, isDraft;
+  final DateTime? startsAt, endsAt;
+  final String destination;
+  final int viewers, clickers;
+
+  HomeSlide withDetails(Map<String, dynamic> data) => HomeSlide(
+    id: id,
+    kind: kind,
+    title: title,
+    image: image,
+    mime: mime,
+    enabled: enabled,
+    isDraft: data['is_draft'] as bool? ?? false,
+    startsAt: DateTime.tryParse(data['starts_at']?.toString() ?? ''),
+    endsAt: DateTime.tryParse(data['ends_at']?.toString() ?? ''),
+    destination: data['destination'] as String? ?? 'none',
+    viewers: (data['viewers'] as num?)?.toInt() ?? 0,
+    clickers: (data['clickers'] as num?)?.toInt() ?? 0,
+  );
   static const defaults = [
     HomeSlide(
       id: '00000000-0000-4000-8000-000000000001',
@@ -74,8 +98,79 @@ class HomeSlidesGateway {
         // A corrupt or unsupported image must not hide the other slides.
       }
     }
-    return slides;
+    try {
+      final details = await client.rpc(
+        admin ? 'admin_home_slide_details' : 'home_slide_destinations',
+      ) as List;
+      final byId = {
+        for (final row in details)
+          row['id'] as String: Map<String, dynamic>.from(row as Map),
+      };
+      return [
+        for (final slide in slides) slide.withDetails(byId[slide.id] ?? {}),
+      ];
+    } catch (_) {
+      if (admin) rethrow;
+      // Existing clients and projects can still show the original slides.
+      return slides;
+    }
   }
+
+  Future<void> record(HomeSlide slide, String event) async {
+    try {
+      await client.rpc(
+        'record_home_slide_activity',
+        params: {'p_id': slide.id, 'p_event': event},
+      );
+    } catch (_) {
+      /* Analytics must not interrupt Home. */
+    }
+  }
+
+  Future<void> createDraft(String title, String mime, Uint8List bytes) async {
+    await validateEvidenceImage(bytes);
+    await client.rpc(
+      'admin_create_home_slide_draft',
+      params: {
+        'p_title': title,
+        'p_mime': mime,
+        'p_base64': base64Encode(bytes),
+      },
+    );
+  }
+
+  Future<void> update(
+    HomeSlide slide, {
+    required String title,
+    Uint8List? image,
+    String? mime,
+    required bool draft,
+    required bool enabled,
+    DateTime? startsAt,
+    DateTime? endsAt,
+    required String destination,
+  }) async {
+    if (image != null) await validateEvidenceImage(image);
+    await client.rpc(
+      'admin_update_home_slide',
+      params: {
+        'p_id': slide.id,
+        'p_title': title,
+        'p_mime': mime,
+        'p_base64': image == null ? null : base64Encode(image),
+        'p_draft': draft,
+        'p_enabled': enabled,
+        'p_starts_at': startsAt?.toUtc().toIso8601String(),
+        'p_ends_at': endsAt?.toUtc().toIso8601String(),
+        'p_destination': destination,
+      },
+    );
+  }
+
+  Future<void> reorder(List<HomeSlide> slides) async => client.rpc(
+    'admin_reorder_home_slides',
+    params: {'p_ids': slides.map((s) => s.id).toList()},
+  );
 
   Future<void> add(String title, String mime, Uint8List bytes) async {
     await validateEvidenceImage(bytes);
@@ -228,10 +323,12 @@ class HomeSlideshow extends StatefulWidget {
     this.load,
     this.onReferral,
     this.onEarnings,
+    this.onAction,
   });
   final HomeSlidesGateway? gateway;
   final Future<List<HomeSlide>> Function()? load;
   final VoidCallback? onReferral, onEarnings;
+  final ValueChanged<String>? onAction;
   @override
   State<HomeSlideshow> createState() => _HomeSlideshowState();
 }
@@ -287,12 +384,20 @@ class _HomeSlideshowState extends State<HomeSlideshow>
         hasLoaded = true;
       });
       if (controller.hasClients && updated.isNotEmpty) controller.jumpToPage(0);
+      if (updated.isNotEmpty &&
+          TickerMode.getValuesNotifier(context).value.enabled) {
+        _record(updated.first, 'view');
+      }
     } catch (_) {
       // On first load, bundled slides remain available without the service.
       if (mounted && !hasLoaded) setState(() => slides = HomeSlide.defaults);
     } finally {
       loading = false;
     }
+  }
+
+  void _record(HomeSlide slide, String event) {
+    if (widget.gateway != null) unawaited(widget.gateway!.record(slide, event));
   }
 
   @override
@@ -318,18 +423,30 @@ class _HomeSlideshowState extends State<HomeSlideshow>
             child: PageView.builder(
               controller: controller,
               itemCount: slides.length,
-              onPageChanged: (i) => setState(() => current = i),
+              onPageChanged: (i) {
+                setState(() => current = i);
+                if (TickerMode.getValuesNotifier(context).value.enabled) {
+                  _record(slides[i], 'view');
+                }
+              },
               itemBuilder: (context, i) {
                 final s = slides[i];
                 final onTap = s.kind == 'referral'
                     ? widget.onReferral
                     : s.kind == 'earnings'
                     ? widget.onEarnings
+                    : s.destination != 'none' && widget.onAction != null
+                    ? () => widget.onAction!(s.destination)
                     : null;
                 return Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: onTap,
+                    onTap: onTap == null
+                        ? null
+                        : () {
+                            _record(s, 'click');
+                            onTap();
+                          },
                     child: HomeSlideArt(slide: s),
                   ),
                 );

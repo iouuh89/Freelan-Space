@@ -24,6 +24,34 @@ Apply `supabase/migrations/20261120121454_home_slideshow.sql` to the intended Su
 
 Apply `supabase/migrations/20261120135541_delete_any_home_slide.sql` after earlier migrations, then distribute the updated Windows admin app to delete built-in slides. This migration was applied to project `stpxbshwdiupigymakfy` on 2026-11-20. Existing admin apps can continue deleting uploaded slides.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:62fc16913d62af00006b85d7523a1d9f7dc5ea493d5ca64a6ab2cbaada1bba02 -->
+
+## Slideshow studio
+
+Apply `supabase/migrations/20261204030000_home_slideshow_studio.sql` after all earlier migrations and distribute the updated Windows administrator and Android user apps. <!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:839a4f4615a7b672675a3d5b6e298a4260de3aaf7204ea1edf7347c795f198f9 -->
+
+On 2026-12-04, this migration was applied to project `stpxbshwdiupigymakfy` and recorded as version `20261204031428`. Check migration history before applying it in another project; the hosted version differs from the local filename.
+
+<!-- /coderabbit-ai-generated:v1 --> The existing `home_slides()` response shape is preserved. Once a schedule is configured, the server filters slides for older clients too; updated clients refresh roughly every 60 seconds or when resumed, and previously loaded slides may remain while offline. Older user apps do not support custom slide actions or analytics.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:7f76eddc3f9eb735068762f375ff64e489d73eb5ce8145f3a46ef625af0c24cd -->
+
+Editors can save an image as a draft, then edit its title, image, destination, schedule and publishing status. Start and end are entered in the administrator device's local time and stored in UTC; start is inclusive and end is exclusive. Hidden and draft slides do not appear on Home. Existing built-in slides retain their referral and task actions and their localized artwork text; editing their title changes the administrator label. Uploaded slides can open Tasks, Wallet, Referrals or Campaigns. The phone preview is an approximation; verify the final result on a device. Drag handles reorder the full unfiltered list; up/down controls remain available. The eight-image and 512 KiB stored-image limits remain in force.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+Select a PNG or JPEG up to 5 MiB and 4096 pixels per side, then use Crop & compress to create a 2.25:1 PNG under the stored-image limit. The slider adjusts the crop position; use the preview to confirm it before saving. Compression can reduce image resolution. Editing and publishing still require an MFA-verified editor; viewers can inspect, preview and download.
+
+The library shows distinct signed-in users who viewed or clicked each slide in the last 30 UTC calendar days. Counts are approximate client-reported interactions, include only updated clients, and are not a billing or audit record. Per-user daily activity is kept in a private table, removed when its slide or user is deleted, and older records are pruned when further slide activity is recorded. A click also counts as a view. An offline or unavailable service can miss events.
+
 Use a wide image around a 2.25:1 aspect ratio for best results.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 --> Uploaded images are validated on the client before display; the database checks file signature and size. The backend does not prove that uploaded content is suitable or accurate. Test actual sign-in, admin MFA, upload, download and Home refresh on Windows and Android after deployment.

@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
@@ -9,6 +8,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'admin_operations.dart';
 import 'home_slides.dart';
+import 'evidence_image.dart';
+import 'slide_image_editor.dart';
 
 class AdminHomeSlidesPage extends StatefulWidget {
   const AdminHomeSlidesPage({
@@ -39,6 +40,7 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
   Uint8List? selected;
   String? mime, message;
   bool busy = false, loading = true, failed = false;
+  String query = '', filter = 'all';
   @override
   void initState() {
     super.initState();
@@ -85,7 +87,7 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
                 ],
               ));
       if (file == null || !mounted) return;
-      if (await file.length() > 524288) {
+      if (await file.length() > 5 * 1024 * 1024) {
         throw const FormatException('Image too large');
       }
       final bytes = await file.readAsBytes();
@@ -103,14 +105,8 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
           ? 'image/jpeg'
           : null;
       if (type == null) throw const FormatException('Invalid image');
-      // Validate decoding and dimensions before preview or upload.
-      await HomeSlide.parse({
-        'id': 'preview',
-        'kind': 'image',
-        'title': 'Preview',
-        'mime': type,
-        'image_base64': base64Encode(bytes),
-      });
+      // Bound and validate before decoding and showing an untrusted image.
+      await validateEvidenceImage(bytes, maxBytes: 5 * 1024 * 1024);
       if (mounted) {
         setState(() {
           selected = bytes;
@@ -121,7 +117,7 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => message = 'Choose a valid PNG or JPEG image up to 512 KB.',
+          () => message = 'Choose a valid PNG or JPEG image up to 5 MB and 4096 pixels per side.',
         );
       }
     }
@@ -152,7 +148,7 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
     }
   }
 
-  Future<void> upload() async {
+  Future<void> upload({bool draft = false}) async {
     if (slides.where((slide) => slide.kind == 'image').length >= 8) {
       setState(
         () => message =
@@ -161,15 +157,22 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
       return;
     }
     final bytes = selected, type = mime, name = title.text.trim();
-    if (bytes == null || type == null || name.isEmpty || name.length > 80) {
+    if (bytes == null ||
+        type == null ||
+        name.isEmpty ||
+        name.length > 80 ||
+        bytes.length > 524288) {
       setState(
-        () => message =
-            'Choose an image and enter a title (up to 80 characters).',
+        () => message = 'Enter a title and choose an image up to 512 KB. Use Crop & compress if needed.',
       );
       return;
     }
     await change(() async {
-      await gateway.add(name, type, bytes);
+      if (draft) {
+        await gateway.createDraft(name, type, bytes);
+      } else {
+        await gateway.add(name, type, bytes);
+      }
       if (mounted) {
         title.clear();
         setState(() {
@@ -177,7 +180,7 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
           mime = null;
         });
       }
-    }, 'Slide added.');
+    }, draft ? 'Draft saved.' : 'Slide added.');
   }
 
   Future<void> download(HomeSlide slide) async {
@@ -225,6 +228,332 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
     }
   }
 
+  String status(HomeSlide s) {
+    final now = DateTime.now();
+    if (s.isDraft) return 'Draft';
+    if (!s.enabled) return 'Hidden';
+    if (s.startsAt != null && s.startsAt!.isAfter(now)) return 'Scheduled';
+    if (s.endsAt != null && !s.endsAt!.isAfter(now)) return 'Expired';
+    return 'Visible';
+  }
+
+  Future<void> cropSelected() async {
+    if (selected == null) return;
+    final result = await editSlideImage(context, selected!);
+    if (result != null && mounted) {
+      setState(() {
+        selected = result;
+        mime = 'image/png';
+        message = null;
+      });
+    }
+  }
+
+  Future<void> preview(HomeSlide slide) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Phone preview'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Home'),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: AspectRatio(
+                  aspectRatio: 2.25,
+                  child: HomeSlideArt(slide: slide),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Action: ${slide.kind == 'referral'
+                    ? 'referrals'
+                    : slide.kind == 'earnings'
+                    ? 'tasks'
+                    : slide.destination == 'none'
+                    ? 'None'
+                    : slide.destination}',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> edit(HomeSlide slide) async {
+    final previousImage = selected, previousMime = mime;
+    selected = null;
+    mime = null;
+    final name = TextEditingController(text: slide.title);
+    var destination = slide.destination;
+    var state = slide.isDraft
+        ? 'Draft'
+        : slide.enabled
+        ? 'Published'
+        : 'Hidden';
+    DateTime? starts = slide.startsAt?.toLocal(),
+        ends = slide.endsAt?.toLocal();
+    var saved = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, updateDialog) {
+          Future<DateTime?> chooseDate(DateTime? value) async {
+            final now = DateTime.now();
+            final date = await showDatePicker(
+              context: context,
+              initialDate: value ?? now,
+              firstDate: DateTime(2000),
+              lastDate: DateTime(2100),
+            );
+            if (date == null || !context.mounted) return value;
+            final time = await showTimePicker(
+              context: context,
+              initialTime: TimeOfDay.fromDateTime(value ?? now),
+            );
+            if (time == null) return value;
+            return DateTime(
+              date.year,
+              date.month,
+              date.day,
+              time.hour,
+              time.minute,
+            );
+          }
+
+          String dateLabel(DateTime? value) => value == null
+              ? 'Not set'
+              : '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+          return AlertDialog(
+            title: Text('Edit ${slide.title}'),
+            content: SizedBox(
+              width: 540,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: name,
+                      maxLength: 80,
+                      decoration: const InputDecoration(
+                        labelText: 'Slide title',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    AspectRatio(
+                      aspectRatio: 2.25,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: HomeSlideArt(
+                          slide: HomeSlide(
+                            id: slide.id,
+                            kind: slide.kind,
+                            title: name.text,
+                            image: selected ?? slide.image,
+                            mime: mime ?? slide.mime,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (slide.kind == 'image')
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () async {
+                              await choose();
+                              if (context.mounted) updateDialog(() {});
+                            },
+                            icon: const Icon(Icons.image_outlined),
+                            label: const Text('Replace image'),
+                          ),
+                          if (selected != null)
+                            TextButton.icon(
+                              onPressed: () async {
+                                await cropSelected();
+                                if (context.mounted) updateDialog(() {});
+                              },
+                              icon: const Icon(Icons.crop),
+                              label: const Text('Crop & compress'),
+                            ),
+                        ],
+                      ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      initialValue: state,
+                      decoration: const InputDecoration(
+                        labelText: 'Publishing status',
+                      ),
+                      items: ['Draft', 'Published', 'Hidden']
+                          .map(
+                            (s) => DropdownMenuItem(value: s, child: Text(s)),
+                          )
+                          .toList(),
+                      onChanged: (v) => updateDialog(() => state = v!),
+                    ),
+                    const SizedBox(height: 12),
+                    if (slide.kind == 'image')
+                      DropdownButtonFormField<String>(
+                        initialValue: destination,
+                        decoration: const InputDecoration(
+                          labelText: 'When tapped, open',
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'none',
+                            child: Text('No action'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'tasks',
+                            child: Text('Tasks'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'wallet',
+                            child: Text('Wallet'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'referrals',
+                            child: Text('Referrals'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'campaigns',
+                            child: Text('Campaigns'),
+                          ),
+                        ],
+                        onChanged: (v) => updateDialog(() => destination = v!),
+                      ),
+                    const SizedBox(height: 12),
+                    const Text('Schedule (your local time; end is exclusive)'),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('Start: ${dateLabel(starts)}'),
+                      trailing: Wrap(
+                        children: [
+                          IconButton(
+                            tooltip: 'Set start',
+                            onPressed: () async {
+                              final v = await chooseDate(starts);
+                              if (context.mounted) {
+                                updateDialog(() => starts = v);
+                              }
+                            },
+                            icon: const Icon(Icons.event),
+                          ),
+                          IconButton(
+                            tooltip: 'Clear start',
+                            onPressed: () => updateDialog(() => starts = null),
+                            icon: const Icon(Icons.clear),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('End: ${dateLabel(ends)}'),
+                      trailing: Wrap(
+                        children: [
+                          IconButton(
+                            tooltip: 'Set end',
+                            onPressed: () async {
+                              final v = await chooseDate(ends);
+                              if (context.mounted) updateDialog(() => ends = v);
+                            },
+                            icon: const Icon(Icons.event),
+                          ),
+                          IconButton(
+                            tooltip: 'Clear end',
+                            onPressed: () => updateDialog(() => ends = null),
+                            icon: const Icon(Icons.clear),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (name.text.trim().isEmpty ||
+                      (starts != null &&
+                          ends != null &&
+                          !starts!.isBefore(ends!)) ||
+                      (selected != null && selected!.length > 524288)) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Check the title, schedule and 512 KB image limit.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  saved = true;
+                  Navigator.pop(dialogContext);
+                },
+                child: const Text('Save changes'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (saved && mounted) {
+      final replacement = selected,
+          replacementMime = selected == null ? null : mime;
+      await change(
+        () => gateway.update(
+          slide,
+          title: name.text.trim(),
+          image: replacement,
+          mime: replacementMime,
+          draft: state == 'Draft',
+          enabled: state == 'Published',
+          startsAt: starts,
+          endsAt: ends,
+          destination: destination,
+        ),
+        'Slide updated.',
+      );
+    }
+    name.dispose();
+    selected = previousImage;
+    mime = previousMime;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> reorder(String dragged, String target) async {
+    if (dragged == target || busy || query.isNotEmpty || filter != 'all') {
+      return;
+    }
+    final reordered = List<HomeSlide>.of(slides);
+    final index = reordered.indexWhere((s) => s.id == dragged);
+    if (index < 0) return;
+    final destination = reordered.indexWhere((s) => s.id == target);
+    if (destination < 0) return;
+    final item = reordered.removeAt(index);
+    reordered.insert(destination, item);
+    await change(() => gateway.reorder(reordered), 'Slide order updated.');
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -253,6 +582,99 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
               'Manage the slides shown on the user home page. Download any slide as an image.',
             ),
             const SizedBox(height: 20),
+            if (!loading && !failed) ...[
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xff37129a), Color(0xff7848dc)],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'SLIDESHOW STUDIO',
+                      style: TextStyle(
+                        color: Color(0xffe3d6ff),
+                        letterSpacing: 1.4,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Your Home, curated',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 23,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Plan, publish and measure your slides in one place.',
+                      style: TextStyle(color: Colors.white70),
+                    ),
+                    const SizedBox(height: 20),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final item in [
+                          ('Total', slides.length),
+                          (
+                            'Visible',
+                            slides.where((s) => status(s) == 'Visible').length,
+                          ),
+                          (
+                            'Scheduled',
+                            slides
+                                .where((s) => status(s) == 'Scheduled')
+                                .length,
+                          ),
+                          (
+                            'Draft',
+                            slides.where((s) => status(s) == 'Draft').length,
+                          ),
+                          (
+                            'Hidden',
+                            slides.where((s) => status(s) == 'Hidden').length,
+                          ),
+                        ])
+                          Container(
+                            width: 120,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: .12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${item.$2}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                Text(
+                                  item.$1,
+                                  style: const TextStyle(color: Colors.white70),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+            ],
             if (widget.canEdit)
               Card(
                 child: Padding(
@@ -295,6 +717,20 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
                             ),
                           ),
                           if (selected != null) const Text('Image selected'),
+                          if (selected != null)
+                            OutlinedButton.icon(
+                              onPressed: busy ? null : cropSelected,
+                              icon: const Icon(Icons.crop),
+                              label: const Text('Crop & compress'),
+                            ),
+                          if (selected != null)
+                            Text('${(selected!.length / 1024).ceil()} KB'),
+                          OutlinedButton.icon(
+                            onPressed: busy ? null : () => upload(draft: true),
+                            icon: const Icon(Icons.save_outlined),
+                            label: const Text('Save draft'),
+                          ),
+
                           FilledButton.icon(
                             onPressed: busy ? null : upload,
                             icon: const Icon(Icons.add),
@@ -340,129 +776,257 @@ class _AdminHomeSlidesPageState extends State<AdminHomeSlidesPage> {
                 child: const Text('Retry'),
               )
             else ...[
+              const SizedBox(height: 18),
+              Text(
+                'Slide library',
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Drag the handle to reorder. Views and clicks count unique users over the last 30 days.',
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  SizedBox(
+                    width: 320,
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Search slides',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (v) =>
+                          setState(() => query = v.trim().toLowerCase()),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 190,
+                    child: DropdownButtonFormField<String>(
+                      initialValue: filter,
+                      decoration: const InputDecoration(labelText: 'Status'),
+                      items:
+                          [
+                                'all',
+                                'Visible',
+                                'Scheduled',
+                                'Draft',
+                                'Hidden',
+                                'Expired',
+                              ]
+                              .map(
+                                (s) => DropdownMenuItem(
+                                  value: s,
+                                  child: Text(s == 'all' ? 'All slides' : s),
+                                ),
+                              )
+                              .toList(),
+                      onChanged: (v) => setState(() => filter = v!),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
               if (slides.isEmpty)
                 const Text('No slides. Add an image to show on Home.'),
-              for (final slide in slides)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(18),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          slide.title,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
+              if (slides.isNotEmpty &&
+                  !slides.any(
+                    (s) =>
+                        s.title.toLowerCase().contains(query) &&
+                        (filter == 'all' || status(s) == filter),
+                  ))
+                const Text('No slides match these filters.'),
+              for (final slide in slides.where(
+                (s) =>
+                    s.title.toLowerCase().contains(query) &&
+                    (filter == 'all' || status(s) == filter),
+              ))
+                DragTarget<String>(
+                  onWillAcceptWithDetails: (details) =>
+                      widget.canEdit &&
+                      !busy &&
+                      filter == 'all' &&
+                      query.isEmpty &&
+                      details.data != slide.id,
+                  onAcceptWithDetails: (details) =>
+                      reorder(details.data, slide.id),
+                  builder: (context, candidates, rejected) => Card(
+                    color: candidates.isNotEmpty
+                        ? const Color(0xffeee6ff)
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            slide.title,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 480),
-                          child: RepaintBoundary(
-                            key: keys.putIfAbsent(slide.id, () => GlobalKey()),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: AspectRatio(
-                                aspectRatio: 2.25,
-                                child: HomeSlideArt(slide: slide),
+                          const SizedBox(height: 12),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 480),
+                            child: RepaintBoundary(
+                              key: keys.putIfAbsent(
+                                slide.id,
+                                () => GlobalKey(),
                               ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: () => download(slide),
-                              icon: const Icon(Icons.download_outlined),
-                              label: const Text('Download'),
-                            ),
-                            if (widget.canEdit)
-                              OutlinedButton.icon(
-                                onPressed: busy
-                                    ? null
-                                    : () => change(
-                                        () => gateway.setEnabled(
-                                          slide,
-                                          !slide.enabled,
-                                        ),
-                                        slide.enabled
-                                            ? 'Slide hidden.'
-                                            : 'Slide visible.',
-                                      ),
-                                icon: Icon(
-                                  slide.enabled
-                                      ? Icons.visibility_off_outlined
-                                      : Icons.visibility_outlined,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(14),
+                                child: AspectRatio(
+                                  aspectRatio: 2.25,
+                                  child: HomeSlideArt(slide: slide),
                                 ),
-                                label: Text(slide.enabled ? 'Hide' : 'Show'),
                               ),
-                            if (widget.canEdit)
-                              TextButton.icon(
-                                onPressed: busy
-                                    ? null
-                                    : () async {
-                                        final confirmed = await showDialog<bool>(
-                                          context: context,
-                                          builder: (c) => AlertDialog(
-                                            title: const Text('Delete slide?'),
-                                            content: Text(
-                                              'Delete "${slide.title}" permanently? You can hide it instead if you may need it again.',
-                                            ),
-                                            actions: [
-                                              TextButton(
-                                                onPressed: () =>
-                                                    Navigator.pop(c, false),
-                                                child: const Text('Cancel'),
-                                              ),
-                                              FilledButton(
-                                                onPressed: () =>
-                                                    Navigator.pop(c, true),
-                                                child: const Text('Delete'),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                        if (confirmed == true && mounted) {
-                                          await change(
-                                            () => gateway.delete(slide),
-                                            'Slide deleted.',
-                                          );
-                                        }
-                                      },
-                                icon: const Icon(Icons.delete_outline),
-                                label: const Text('Delete'),
-                              ),
-                            if (widget.canEdit) ...[
-                              IconButton(
-                                tooltip: 'Move up',
-                                onPressed: busy || slides.first.id == slide.id
-                                    ? null
-                                    : () => change(
-                                        () => gateway.move(slide, -1),
-                                        'Slide moved.',
-                                      ),
-                                icon: const Icon(Icons.arrow_upward),
-                              ),
-                              IconButton(
-                                tooltip: 'Move down',
-                                onPressed: busy || slides.last.id == slide.id
-                                    ? null
-                                    : () => change(
-                                        () => gateway.move(slide, 1),
-                                        'Slide moved.',
-                                      ),
-                                icon: const Icon(Icons.arrow_downward),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 6,
+                            children: [
+                              Chip(label: Text(status(slide))),
+                              Text(
+                                '${slide.viewers} viewers · ${slide.clickers} clickers',
+                                style: Theme.of(context).textTheme.bodyMedium,
                               ),
                             ],
-                            Text(slide.enabled ? 'Visible' : 'Hidden'),
-                          ],
-                        ),
-                      ],
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (widget.canEdit &&
+                                  filter == 'all' &&
+                                  query.isEmpty)
+                                Draggable<String>(
+                                  data: slide.id,
+                                  feedback: Material(
+                                    elevation: 6,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(12),
+                                      child: Text(slide.title),
+                                    ),
+                                  ),
+                                  childWhenDragging: const Icon(
+                                    Icons.drag_indicator,
+                                    color: Colors.grey,
+                                  ),
+                                  child: const Tooltip(
+                                    message: 'Drag to reorder',
+                                    child: Padding(
+                                      padding: EdgeInsets.all(8),
+                                      child: Icon(Icons.drag_indicator),
+                                    ),
+                                  ),
+                                ),
+                              OutlinedButton.icon(
+                                onPressed: () => preview(slide),
+                                icon: const Icon(Icons.phone_android),
+                                label: const Text('Preview'),
+                              ),
+                              if (widget.canEdit)
+                                OutlinedButton.icon(
+                                  onPressed: busy ? null : () => edit(slide),
+                                  icon: const Icon(Icons.edit_outlined),
+                                  label: const Text('Edit'),
+                                ),
+                              OutlinedButton.icon(
+                                onPressed: () => download(slide),
+                                icon: const Icon(Icons.download_outlined),
+                                label: const Text('Download'),
+                              ),
+                              if (widget.canEdit)
+                                OutlinedButton.icon(
+                                  onPressed: busy
+                                      ? null
+                                      : () => change(
+                                          () => gateway.setEnabled(
+                                            slide,
+                                            !slide.enabled,
+                                          ),
+                                          slide.enabled
+                                              ? 'Slide hidden.'
+                                              : 'Slide visible.',
+                                        ),
+                                  icon: Icon(
+                                    slide.enabled
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                  ),
+                                  label: Text(slide.enabled ? 'Hide' : 'Show'),
+                                ),
+                              if (widget.canEdit)
+                                TextButton.icon(
+                                  onPressed: busy
+                                      ? null
+                                      : () async {
+                                          final confirmed = await showDialog<bool>(
+                                            context: context,
+                                            builder: (c) => AlertDialog(
+                                              title: const Text(
+                                                'Delete slide?',
+                                              ),
+                                              content: Text(
+                                                'Delete "${slide.title}" permanently? You can hide it instead if you may need it again.',
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, false),
+                                                  child: const Text('Cancel'),
+                                                ),
+                                                FilledButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, true),
+                                                  child: const Text('Delete'),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                          if (confirmed == true && mounted) {
+                                            await change(
+                                              () => gateway.delete(slide),
+                                              'Slide deleted.',
+                                            );
+                                          }
+                                        },
+                                  icon: const Icon(Icons.delete_outline),
+                                  label: const Text('Delete'),
+                                ),
+                              if (widget.canEdit) ...[
+                                IconButton(
+                                  tooltip: 'Move up',
+                                  onPressed: busy || slides.first.id == slide.id
+                                      ? null
+                                      : () => change(
+                                          () => gateway.move(slide, -1),
+                                          'Slide moved.',
+                                        ),
+                                  icon: const Icon(Icons.arrow_upward),
+                                ),
+                                IconButton(
+                                  tooltip: 'Move down',
+                                  onPressed: busy || slides.last.id == slide.id
+                                      ? null
+                                      : () => change(
+                                          () => gateway.move(slide, 1),
+                                          'Slide moved.',
+                                        ),
+                                  icon: const Icon(Icons.arrow_downward),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
