@@ -46,7 +46,24 @@ Apply `supabase/migrations/20261118120000_wallets_management.sql` after every ea
 
 A single editor with a verified MFA session can add coins, deduct, debit, hold, release a hold, transfer between wallets, or activate/deactivate a wallet immediately. Deduct and debit both remove coins; their separate action names are retained in the audit. This intentionally replaces the previous requirement for a second editor. Viewers retain read access. The old request/approve RPC write path is revoked; historical requests remain stored and are not silently applied. Existing admin apps must be updated to make wallet changes.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:94921bf8f37ee16756ec60d73252e7265c297f5069547f40cbd228e55aed94a2 -->
+
 Every operation requires a reason. Wallets are locked in a consistent order. Transfers write balanced ledger entries with a shared reference; changes, actor, reason and receipt are recorded atomically. A request ID prevents duplicate execution. The admin app saves an unresolved request per project/account before sending it and restores it after restart; retry that request to resolve a lost response before starting another operation.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:3eca1b0b3d0ad5a380f261e821d1a03fa01488bb9a113d48455b4aa2ed035966 -->
+
+Apply `supabase/migrations/20261203060000_admin_wallet_insights.sql` after all earlier migrations before using the updated Windows administrator app. The connected project `stpxbshwdiupigymakfy` records this migration as version `20261203193034`. Other projects still need it applied separately. Wallet filters run on the server before pagination. Dashboard totals cover all wallets, independent of the directory filters. Wallet details show administrator operation history, which can be filtered by operation, administrator email, reference and inclusive UTC dates. CSV exports contain the currently displayed page.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+Wallet alerts show up to ten ledger entries with an absolute amount of at least 1,000 coins in the preceding 24 hours, and up to ten wallets whose held balance has remained above zero for over seven days. A partial release does not reset the held-balance period and may change which coins are held. These are review signals, not proof of abuse. The operation review shows the last loaded balance and asks for confirmation before sending; the server still checks the current balance. Confirmation does not add another administrator approval.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 A hold reserves part of the existing balance without changing the total. Available coins equal total minus held coins. Release hold makes those coins available again. Deactivation blocks outgoing spending, including campaigns and older transfer clients. Incoming credits, bonuses and refunds remain recorded. Activate before deducting/debiting/transferring from an inactive wallet. Holds and activation status are enforced in PostgreSQL for all balance decreases, not just in the UI. The user wallet shows the available balance, held coins and inactive status.
 

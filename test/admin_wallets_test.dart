@@ -38,6 +38,37 @@ class Wallets implements AdminWalletGateway {
     return [alice];
   }
 
+  final searchFilters = <Map<String, dynamic>>[];
+  final historyFilters = <Map<String, dynamic>>[];
+  @override
+  Future<List<Map<String, dynamic>>> filteredSearch(
+    String query,
+    int offset,
+    Map<String, dynamic> filters,
+  ) {
+    searchFilters.add(Map.from(filters));
+    return search(query, offset);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> filteredHistory(
+    String user,
+    int offset,
+    Map<String, dynamic> filters,
+  ) async {
+    historyFilters.add(Map.from(filters));
+    return [];
+  }
+
+  @override
+  Future<Map<String, dynamic>> insights() async => {
+    'wallet_count': 2,
+    'total': 200,
+    'available': 160,
+    'held': 40,
+    'large_entries': [],
+    'long_holds': [],
+  };
   @override
   Future<Map<String, dynamic>> operate(Map<String, dynamic> params) async {
     commands.add(Map.from(params));
@@ -59,7 +90,14 @@ Future<void> show(
   WidgetTester tester,
   Wallets gateway, {
   bool edit = true,
+  bool narrow = false,
 }) async {
+  if (!narrow) {
+    tester.view.physicalSize = const Size(1200, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
   await tester.pumpWidget(
     MaterialApp(
       home: AdminWalletsPage(gateway: gateway, canEdit: edit),
@@ -115,6 +153,10 @@ void main() {
     (tester) async {
       final gateway = Wallets();
       await show(tester, gateway);
+      await tester.ensureVisible(
+        find.widgetWithText(OutlinedButton, 'Add coins'),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(OutlinedButton, 'Add coins'));
       await tester.pumpAndSettle();
       await fill(tester, coins: '-1');
@@ -123,6 +165,15 @@ void main() {
       expect(gateway.commands, isEmpty);
       await fill(tester);
       await tester.tap(find.text('Apply now'));
+      await tester.pumpAndSettle();
+      expect(gateway.commands, isEmpty);
+      expect(find.textContaining('Last loaded balance:'), findsOneWidget);
+      await tester.tap(find.text('Back'));
+      await tester.pumpAndSettle();
+      expect(gateway.commands, isEmpty);
+      await tester.tap(find.text('Apply now'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
       await tester.pumpAndSettle();
       expect(gateway.commands.single['p_action'], 'add');
       expect(gateway.commands.single['p_amount'], 5);
@@ -139,10 +190,14 @@ void main() {
     (tester) async {
       final gateway = Wallets()..failure = TimeoutException('lost response');
       await show(tester, gateway);
+      await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Debit'));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(OutlinedButton, 'Debit'));
       await tester.pumpAndSettle();
       await fill(tester);
       await tester.tap(find.text('Apply now'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
       await tester.pumpAndSettle();
       final first = gateway.commands.single;
       final prefs = await SharedPreferences.getInstance();
@@ -154,6 +209,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox());
       await show(tester, gateway);
+      await tester.scrollUntilVisible(
+        find.widgetWithText(OutlinedButton, 'Add coins'),
+        300,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       expect(
         tester
             .widget<OutlinedButton>(
@@ -163,6 +228,8 @@ void main() {
         isNull,
       );
       gateway.failure = null;
+      await tester.ensureVisible(find.text('Resume request'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Resume request'));
       await tester.pumpAndSettle();
       expect(
@@ -173,6 +240,8 @@ void main() {
       );
       await tester.tap(find.text('Retry saved request'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
+      await tester.pumpAndSettle();
       expect(gateway.commands, [first, first]);
       expect(prefs.containsKey(gateway.sessionKey), false);
     },
@@ -182,6 +251,10 @@ void main() {
     (tester) async {
       final gateway = Wallets();
       await show(tester, gateway);
+      await tester.ensureVisible(
+        find.widgetWithText(OutlinedButton, 'Transfer'),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(OutlinedButton, 'Transfer'));
       await tester.pumpAndSettle();
       await fill(tester);
@@ -197,6 +270,8 @@ void main() {
       expect(find.textContaining('To: Bob'), findsOneWidget);
       await tester.tap(find.text('Apply now'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
+      await tester.pumpAndSettle();
       expect(gateway.commands.single['p_recipient'], 'bob');
       expect(
         gateway.commands.single['p_recipient_wallet'],
@@ -210,11 +285,149 @@ void main() {
       await show(tester, Wallets(), edit: false);
       expect(find.text('Read-only access'), findsOneWidget);
       expect(find.byType(OutlinedButton), findsNothing);
+      await tester.ensureVisible(find.text('Operation history'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Operation history'));
       await tester.pumpAndSettle();
       expect(find.text('No wallet operations'), findsOneWidget);
     },
   );
+  testWidgets('wallet controls remain reachable in a narrow window', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await show(tester, Wallets(), narrow: true);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(OutlinedButton, 'Add coins'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(OutlinedButton, 'Add coins'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Add coins'));
+    await tester.pumpAndSettle();
+    expect(find.text('Apply now'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Operation history'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.ensureVisible(find.text('Operation history'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Operation history'));
+    await tester.pumpAndSettle();
+    expect(find.text('No wallet operations'), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'wallet details layout');
+    await tester.tap(find.text('Filter history'));
+    await tester.pumpAndSettle();
+    expect(find.text('Filter operation history'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('filters and wallet details pass values to the gateway', (
+    tester,
+  ) async {
+    final gateway = Wallets();
+    await show(tester, gateway);
+    expect(find.text('Total coins'), findsOneWidget);
+    expect(find.text('200'), findsOneWidget);
+    await tester.tap(find.text('Advanced filters'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All wallets'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Inactive').last);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Minimum total balance'),
+      '10',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Maximum total balance'),
+      '100',
+    );
+    await tester.tap(find.text('Only wallets with held coins'));
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(gateway.searchFilters.last, {
+      'p_status': 'inactive',
+      'p_min_balance': 10,
+      'p_max_balance': 100,
+      'p_held_only': true,
+    });
+    await tester.ensureVisible(find.text('Operation history'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Operation history'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Wallet details'), findsOneWidget);
+    await tester.tap(find.text('Filter history'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Administrator email'),
+      'admin@example.test',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Reference'), 'ABC');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'From date UTC (YYYY-MM-DD)'),
+      '2026-12-01',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'To date UTC (YYYY-MM-DD)'),
+      '2026-12-03',
+    );
+    await tester.tap(find.text('Apply filters'));
+    await tester.pumpAndSettle();
+    expect(gateway.historyFilters.last, {
+      'p_action': '',
+      'p_actor': 'admin@example.test',
+      'p_reference': 'ABC',
+      'p_from': '2026-12-01',
+      'p_to': '2026-12-03',
+    });
+  });
+
+  test('wallet exports quote values and neutralize spreadsheet formulas', () {
+    expect(
+      walletRowsCsv([
+        {...alice, 'display_name': '=SUM(1,2)'},
+      ]),
+      contains("\"'=SUM(1,2)\""),
+    );
+    expect(
+      walletHistoryCsv([
+        {
+          'created_at': '2026-12-01',
+          'action': 'add',
+          'amount': 1,
+          'reason': '"quoted"',
+          'actor': '@admin',
+          'id': 'abc',
+        },
+      ]),
+      contains('""quoted""'),
+    );
+    expect(
+      walletHistoryCsv([
+        {'actor': '@admin'},
+      ]),
+      contains("\"'@admin\""),
+    );
+  });
+
   testWidgets(
     'server business rejection allows correction, access denial retains unknown request',
     (tester) async {
@@ -224,10 +437,14 @@ void main() {
           code: 'P0001',
         );
       await show(tester, gateway);
+      await tester.ensureVisible(find.widgetWithText(OutlinedButton, 'Hold'));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(OutlinedButton, 'Hold'));
       await tester.pumpAndSettle();
       await fill(tester);
       await tester.tap(find.text('Apply now'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
       await tester.pumpAndSettle();
       expect(find.text('Not enough available coins.'), findsOneWidget);
       expect(find.text('Apply now'), findsOneWidget);
@@ -236,6 +453,8 @@ void main() {
         code: 'P0001',
       );
       await tester.tap(find.text('Apply now'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm operation'));
       await tester.pumpAndSettle();
       expect(find.text('Retry saved request'), findsOneWidget);
       expect(
