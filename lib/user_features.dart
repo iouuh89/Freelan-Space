@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'engagement_benefits.dart';
+import 'user_feature_usage.dart';
 import 'user_page_canvas.dart';
 
 import 'package:flutter/material.dart';
@@ -73,6 +76,7 @@ class _SubmissionHistoryPageState extends State<SubmissionHistoryPage> {
         'appeal_submission',
         params: {'p_submission': submissionId, 'p_message': message},
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'submission_appeals'));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

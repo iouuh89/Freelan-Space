@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'reward_design.dart';
+import 'user_feature_usage.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -12,9 +15,10 @@ class MonthlySpending extends StatelessWidget {
   final SupabaseClient client;
   Future<Map?> load() async {
     final f = await client.rpc('user_feature_settings') as Map;
-    return f['spending_insights'] == true
-        ? await client.rpc('monthly_spending_insights') as Map
-        : null;
+    if (f['spending_insights'] != true) return null;
+    final result = await client.rpc('monthly_spending_insights') as Map;
+    unawaited(recordUserFeatureUsage(client, 'spending_insights'));
+    return result;
   }
 
   @override
@@ -143,6 +147,7 @@ class _SavedTaskNoteState extends State<SavedTaskNote> {
         'set_saved_task_note',
         params: {'p_campaign': widget.campaignId, 'p_note': value},
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'saved_task_notes'));
       if (mounted) {
         setState(() => note = value.trim().isEmpty ? null : value.trim());
       }
@@ -221,6 +226,7 @@ class _TaskInstructionsEditorState extends State<TaskInstructionsEditor> {
         'set_campaign_instructions',
         params: {'p_campaign': widget.campaignId, 'p_text': text},
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'task_instructions'));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -287,6 +293,7 @@ class _PreferredTasksSettingsState extends State<PreferredTasksSettings> {
         'set_preferred_tasks',
         params: {'p_categories': selected.toList()},
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'preferred_task_alerts'));
       if (mounted) {
         setState(() => message = ct(context, 'Saved.', 'സേവ് ചെയ്തു.'));
       }
@@ -360,9 +367,10 @@ class UserReportTracking extends StatelessWidget {
   final SupabaseClient client;
   Future<List?> load() async {
     final f = await client.rpc('user_feature_settings') as Map;
-    return f['report_tracking'] == true
-        ? await client.rpc('user_campaign_reports') as List
-        : null;
+    if (f['report_tracking'] != true) return null;
+    final result = await client.rpc('user_campaign_reports') as List;
+    unawaited(recordUserFeatureUsage(client, 'report_tracking'));
+    return result;
   }
 
   @override

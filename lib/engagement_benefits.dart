@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'reward_design.dart';
+import 'user_feature_usage.dart';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -33,6 +36,11 @@ class _EngagementOverviewState extends State<EngagementOverview> {
       final m = f['monthly_coin_insights'] == true
           ? await widget.client.rpc('monthly_coin_insights') as Map
           : null;
+      if (m != null) {
+        unawaited(
+          recordUserFeatureUsage(widget.client, 'monthly_coin_insights'),
+        );
+      }
       if (mounted) {
         setState(() {
           flags = f;
@@ -60,6 +68,7 @@ class _EngagementOverviewState extends State<EngagementOverview> {
     });
     try {
       final amount = await widget.client.rpc('claim_weekly_challenge');
+      unawaited(recordUserFeatureUsage(widget.client, 'weekly_challenges'));
       await load();
       if (mounted) await showCoinCreditSuccess(context, amount);
     } catch (_) {
@@ -229,6 +238,7 @@ class _SavedReminderButtonState extends State<SavedReminderButton> {
           'p_at': value?.toUtc().toIso8601String(),
         },
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'saved_task_reminders'));
       if (mounted) setState(() => scheduled = value);
     } catch (_) {
       if (mounted) {
@@ -369,6 +379,10 @@ class _ExtraAlertSettingsState extends State<ExtraAlertSettings> {
         'set_user_extra_alerts',
         params: {'p_progress': progress, 'p_low': n},
       );
+      unawaited(
+        recordUserFeatureUsage(widget.client, 'campaign_progress_alerts'),
+      );
+      unawaited(recordUserFeatureUsage(widget.client, 'low_balance_alerts'));
       if (mounted) {
         setState(() => message = et(context, 'Saved.', 'സേവ് ചെയ്തു.'));
       }
@@ -454,6 +468,11 @@ class UserHelpArticles extends StatelessWidget {
           for (final row in s.data as List)
             Card(
               child: ExpansionTile(
+                onExpansionChanged: (open) {
+                  if (open) {
+                    unawaited(recordUserFeatureUsage(client, 'editable_help'));
+                  }
+                },
                 title: Text(row['title'] as String),
                 children: [
                   Padding(
