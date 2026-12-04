@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'user_localization.dart';
+import 'user_feature_usage.dart';
 
 String nt(BuildContext c, String en, String ml) => userText(c, en, ml);
 
@@ -63,6 +64,7 @@ class _CouponEntryState extends State<CouponEntry> {
                 ),
         );
         if (r['status'] == 'ok') {
+          unawaited(recordUserFeatureUsage(widget.client, 'bonus_coupons'));
           await showCoinCreditSuccess(context, r['amount']);
         }
       }
@@ -199,6 +201,7 @@ class _QuietHoursSettingsState extends State<QuietHoursSettings> {
           'p_offset': on ? offset : null,
         },
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'quiet_hours'));
       if (mounted) {
         setState(() {
           configured = on;
@@ -352,6 +355,7 @@ class _DeviceSessionsState extends State<DeviceSessions> {
         params: {'p_id': id, 'p_pin': pin},
       );
       if (result != 'ok') throw StateError('Not confirmed');
+      unawaited(recordUserFeatureUsage(widget.client, 'device_sessions'));
       await load();
     } catch (_) {
       if (mounted) {

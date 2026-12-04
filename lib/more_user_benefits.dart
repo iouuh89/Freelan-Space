@@ -1,5 +1,6 @@
 import 'reward_design.dart';
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'user_localization.dart';
+import 'user_feature_usage.dart';
 
 String t(BuildContext c, String en, String ml) => userText(c, en, ml);
 
@@ -74,6 +76,12 @@ class _RewardsAndGoalState extends State<RewardsAndGoal> {
         name,
         params: milestone == null ? null : {'p_milestone': milestone},
       );
+      unawaited(
+        recordUserFeatureUsage(
+          widget.client,
+          name == 'claim_daily_bonus' ? 'daily_bonus' : 'achievement_badges',
+        ),
+      );
       await load();
       if (mounted) await showCoinCreditSuccess(context, amount);
     } catch (_) {
@@ -103,6 +111,7 @@ class _RewardsAndGoalState extends State<RewardsAndGoal> {
         'set_user_coin_goal',
         params: {'p_target': result == 0 ? null : result},
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'coin_goal'));
       await load();
     } catch (_) {
       if (mounted) {
@@ -327,6 +336,7 @@ class _CampaignDraftControlsState extends State<CampaignDraftControls> {
           'p_count': data['count'],
         },
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'campaign_drafts'));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -473,6 +483,7 @@ class _SupportReferenceButtonState extends State<SupportReferenceButton> {
           'p_message': message,
         },
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'support_reference'));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -623,6 +634,7 @@ class _WalletStatementButtonState extends State<WalletStatementButton> {
           fileNameOverrides: ['wallet_statement.csv'],
         ),
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'wallet_statement'));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

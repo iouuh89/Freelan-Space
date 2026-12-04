@@ -37,6 +37,7 @@ void main() {
     tester,
   ) async {
     final requests = <Map<String, dynamic>>[];
+    final usage = <Map<String, dynamic>>[];
     final client = clientFor((req) async {
       if (req.url.path.endsWith('/user_feature_settings')) {
         return jsonResponse({'notification_controls': true});
@@ -52,6 +53,10 @@ void main() {
         requests.add(jsonDecode(req.body) as Map<String, dynamic>);
         return jsonResponse(null);
       }
+      if (req.url.path.endsWith('/record_user_feature_usage')) {
+        usage.add(jsonDecode(req.body) as Map<String, dynamic>);
+        return jsonResponse(null);
+      }
       return http.Response('', 404);
     });
     await tester.pumpWidget(
@@ -62,6 +67,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Task updates and review reminders'));
     await tester.pumpAndSettle();
+    expect(usage.single, {'p_key': 'notification_controls'});
     expect(requests.single, {
       'p_task': false,
       'p_coin': true,
@@ -207,6 +213,13 @@ void main() {
       MaterialApp(home: AdminUserBenefitsPage(client: client, canEdit: true)),
     );
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Task search and sorting'),
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Task search and sorting'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Task search and sorting'));
     await tester.pumpAndSettle();
     expect(enabled, false);
@@ -218,6 +231,93 @@ void main() {
           .value,
       false,
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.dispose();
+  });
+  testWidgets('feature filters keep viewer controls read only', (tester) async {
+    tester.view.physicalSize = const Size(1100, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var writes = 0;
+    final client = clientFor((req) async {
+      if (req.url.path.endsWith('/admin_user_feature_settings')) {
+        return jsonResponse({
+          'task_search': true,
+          'daily_bonus': false,
+          'campaign_copy': true,
+        });
+      }
+      if (req.url.path.endsWith('/admin_set_user_feature')) {
+        writes++;
+        return jsonResponse(null);
+      }
+      return http.Response('', 404);
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: AdminUserBenefitsPage(client: client, canEdit: false)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('View only'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search features'),
+      'campaign_copy',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Campaign copy'), findsOneWidget);
+    expect(find.text('Task search and sorting'), findsNothing);
+    final toggle = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Campaign copy'),
+    );
+    expect(toggle.value, isTrue);
+    expect(toggle.onChanged, isNull);
+    expect(writes, 0);
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Rewards & wallet'));
+    await tester.pumpAndSettle();
+    expect(find.text('Daily check-in bonus'), findsOneWidget);
+    expect(find.text('Campaign copy'), findsNothing);
+    expect(find.text('Showing 10 of 39 features'), findsOneWidget);
+    await tester.tap(find.text('All statuses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enabled').last);
+    await tester.pumpAndSettle();
+    expect(find.text('No features match these filters.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.dispose();
+  });
+  testWidgets('feature controls fit a narrow window with larger text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = clientFor((req) async {
+      if (req.url.path.endsWith('/admin_user_feature_settings')) {
+        return jsonResponse({'task_search': true});
+      }
+      return http.Response('', 404);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: AdminUserBenefitsPage(client: client, canEdit: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Task search and sorting'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     client.dispose();
   });

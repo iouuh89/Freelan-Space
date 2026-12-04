@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'user_localization.dart';
+import 'user_feature_usage.dart';
 
 Future<bool> benefitEnabled(SupabaseClient client, String key) async {
   final result = await client.rpc('user_feature_settings');
@@ -14,9 +17,11 @@ class WeeklyCoinSummary extends StatelessWidget {
   final SupabaseClient client;
   Future<Map<String, dynamic>?> load() async {
     if (!await benefitEnabled(client, 'coin_summary')) return null;
-    return Map<String, dynamic>.from(
+    final result = Map<String, dynamic>.from(
       await client.rpc('user_weekly_coin_summary') as Map,
     );
+    unawaited(recordUserFeatureUsage(client, 'coin_summary'));
+    return result;
   }
 
   @override
@@ -50,12 +55,14 @@ class CampaignInsights extends StatelessWidget {
   final String campaignId;
   Future<Map<String, dynamic>?> load() async {
     if (!await benefitEnabled(client, 'campaign_insights')) return null;
-    return Map<String, dynamic>.from(
+    final result = Map<String, dynamic>.from(
       await client.rpc(
         'user_campaign_insights',
         params: {'p_campaign': campaignId},
       ) as Map,
     );
+    unawaited(recordUserFeatureUsage(client, 'campaign_insights'));
+    return result;
   }
 
   @override
@@ -134,6 +141,7 @@ class _NotificationPreferencesState extends State<NotificationPreferences> {
           'p_referral': next['referral_updates'],
         },
       );
+      unawaited(recordUserFeatureUsage(widget.client, 'notification_controls'));
       if (mounted) setState(() => values = next);
     } catch (_) {
       if (mounted) {
@@ -241,6 +249,7 @@ class _GuidedFirstTaskState extends State<GuidedFirstTask> {
   Future<void> dismiss() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(storageKey, true);
+    unawaited(recordUserFeatureUsage(widget.client, 'guided_task'));
     if (mounted) setState(() => visible = false);
   }
 
