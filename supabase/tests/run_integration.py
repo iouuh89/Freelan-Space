@@ -89,6 +89,10 @@ def main():
                         sql(db, (TESTS / 'wallet_history_upgrade_fixture.sql').read_text())
                     if suite.name == CAMPAIGN_UPGRADE_TEST and migration.name.startswith('20261118192155_'):
                         sql(db, (TESTS / 'campaign_publication_upgrade_fixture.sql').read_text())
+                    # This fixture verifies the 2026-11-26 migration's historical
+                    # contract; the later global index intentionally rejects its duplicates.
+                    if suite.name == INSTAGRAM_UPGRADE_TEST and migration.name > '20261126040000_manual_instagram_accounts.sql':
+                        break
                     if suite.name == INSTAGRAM_UPGRADE_TEST and migration.name.startswith('20261126040000_'):
                         sql(db, (TESTS / 'manual_instagram_upgrade_fixture.sql').read_text())
                     sql(db, migration.read_text())

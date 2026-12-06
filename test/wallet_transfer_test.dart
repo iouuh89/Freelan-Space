@@ -43,6 +43,16 @@ void main() {
               request: request,
             );
           }
+          if (request.url.path.endsWith('/wallets')) {
+            return http.Response(
+              jsonEncode([
+                {'balance': 100, 'held_balance': 25},
+              ]),
+              200,
+              headers: {'content-type': 'application/json'},
+              request: request,
+            );
+          }
           return handler(request);
         }),
       );
@@ -77,7 +87,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).at(1), '15');
-    await tester.enterText(find.byType(TextFormField).at(2), '9876');
   }
 
   Future<void> confirm(WidgetTester tester) async {
@@ -85,6 +94,25 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byType(FilledButton).first);
     await tester.pumpAndSettle();
+    final popup = find.byType(AlertDialog);
+    expect(
+      find.descendant(of: popup, matching: find.text('Security PIN')),
+      findsOneWidget,
+    );
+    final pinField = find.descendant(
+      of: popup,
+      matching: find.byType(TextFormField),
+    );
+    expect(
+      tester
+          .widget<TextField>(
+            find.descendant(of: pinField, matching: find.byType(TextField)),
+          )
+          .controller!
+          .text,
+      isEmpty,
+    );
+    await tester.enterText(pinField, '9876');
     await tester.tap(find.text('Confirm').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
@@ -126,6 +154,42 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNotNull,
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(client.dispose);
+  });
+
+  testWidgets('shows spendable coins and restores a saved wallet for reuse', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final lookups = <String>[];
+    final client = await clientFor(tester, (request) async {
+      lookups.add((jsonDecode(request.body) as Map)['p_wallet'] as String);
+      return reply(request, {
+        'status': 'found',
+        'name': 'Anu',
+        'recipient_id': '87654321',
+      });
+    });
+    await open(tester, client);
+    expect(find.text('Available coins: 75'), findsOneWidget);
+    expect(find.text('Security PIN'), findsNothing);
+    await fill(tester, '1234567890');
+    final save = find.text('Save wallet number');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await open(tester, client);
+    final saved = find.widgetWithText(InputChip, '1234567890');
+    await tester.tap(saved);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(lookups, ['1234567890', '1234567890']);
+    expect(find.text('Anu'), findsOneWidget);
+    await tester.tap(find.byTooltip('Remove saved wallet'));
+    await tester.pumpAndSettle();
+    expect(saved, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(client.dispose);
   });
@@ -217,11 +281,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Anu Menon'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).at(1), '15');
-      await tester.enterText(find.byType(TextFormField).at(2), '1234');
       await tester.ensureVisible(find.text('Pay now'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Pay now'));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextFormField),
+        ),
+        '1234',
+      );
       await tester.tap(find.text('സ്ഥിരീകരിക്കുക'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 6));
@@ -356,8 +426,7 @@ void main() {
             .readOnly,
         true,
       );
-      expect(fields[2].controller!.text, isEmpty);
-      await tester.enterText(find.byType(TextFormField).at(2), '9876');
+      expect(fields, hasLength(2));
       await confirm(tester);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();

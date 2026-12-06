@@ -555,7 +555,7 @@ class _ReviewDialogState extends State<_ReviewDialog> {
                     'I verified control of this Instagram username',
                   ),
                   subtitle: const Text(
-                    'After approval, the reporter can claim the username. Claiming it removes the previous link.',
+                    'Approval removes the previous link and reserves the username for the reporter.',
                   ),
                 ),
               if (error != null) Text(error!),
