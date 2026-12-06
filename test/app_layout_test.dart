@@ -1,21 +1,51 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:growth_circle/main.dart';
 import 'package:growth_circle/design.dart';
 import 'package:growth_circle/home_slides.dart';
 import 'package:growth_circle/user_page_design.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _PublishedSlides extends HomeSlidesGateway {
+  const _PublishedSlides(super.client, this.slide);
+
+  final HomeSlide slide;
+
+  @override
+  Future<List<HomeSlide>> load({bool admin = false}) async => [slide];
+
+  @override
+  Future<void> record(HomeSlide slide, String event) async {}
+}
 
 void main() {
   tearDown(() => language.value = const Locale('en'));
   testWidgets('home places slideshow above wallet and removes action section', (
     tester,
   ) async {
+    final logo = await rootBundle.load('assets/design/brand_logo.png');
+    final client = (await tester.runAsync(
+      () async => SupabaseClient(
+        'https://preview.invalid',
+        'test',
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+      ),
+    ))!;
+    addTearDown(() => tester.runAsync(client.dispose));
+    final slide = HomeSlide(
+      id: 'published',
+      title: 'Published banner',
+      kind: 'image',
+      image: logo.buffer.asUint8List(logo.offsetInBytes, logo.lengthInBytes),
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Dashboard(
             uid: 'sample',
+            slideshowGateway: _PublishedSlides(client, slide),
             onBrowse: () {},
             balanceStream: Stream.value([
               {'balance': 0},
@@ -26,7 +56,7 @@ void main() {
     );
     await tester.pump();
     expect(
-      tester.getTopLeft(find.byType(HomeSlideshow)).dy,
+      tester.getTopLeft(find.byType(HomeSlideArt)).dy,
       lessThan(tester.getTopLeft(find.byType(BalanceCard)).dy),
     );
     expect(find.text('Small actions. Shared momentum.'), findsNothing);

@@ -1,6 +1,7 @@
 import 'campaign_overview_card.dart';
 import 'account_preferences_banner.dart';
 import 'real_name_verification.dart';
+import 'task_campaign_feed.dart';
 import 'task_clarity.dart';
 import 'screenshot_editor.dart';
 import 'engagement_benefits.dart';
@@ -51,8 +52,8 @@ import 'password_recovery.dart';
 import 'auth_captcha.dart';
 import 'auth_languages.dart';
 import 'auth_invitation.dart';
+import 'user_auth_design.dart';
 import 'user_localization.dart';
-import 'official_social_links.dart';
 
 import 'package:share_plus/share_plus.dart';
 
@@ -1096,7 +1097,7 @@ class _AccountGateState extends State<AccountGate> {
                       ),
                     ),
                     if (blocked) ...[
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 14),
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -1234,13 +1235,11 @@ class AuthScreen extends StatefulWidget {
     this.actions,
     this.blockedNotice = false,
     this.captchaProvider,
-    this.socialLinks,
     this.savedLogin,
     this.recoveryClient,
   });
   final PasswordRecoveryClient Function()? recoveryClient;
   final UserSavedLogin? savedLogin;
-  final LoadSocialLinks? socialLinks;
   final AuthActions? actions;
   final AuthCaptchaProvider? captchaProvider;
   final bool blockedNotice;
@@ -1258,9 +1257,6 @@ class _AuthScreenState extends State<AuthScreen> {
   String? pendingEmail;
   int cooldown = 0;
   Timer? timer;
-  late final LoadSocialLinks? socialLinks =
-      widget.socialLinks ??
-      (widget.actions == null ? () => loadOfficialSocialLinks(db) : null);
 
   UserSavedLogin get savedLogin =>
       widget.savedLogin ?? UserSavedLogin(supabaseUrl);
@@ -1466,19 +1462,35 @@ class _AuthScreenState extends State<AuthScreen> {
     hintText: hint,
     hintStyle: const TextStyle(color: Color(0xff6d6b7c)),
     filled: true,
-    fillColor: Colors.white,
+    fillColor: const Color(0xfff8f7fc),
     suffixIcon: suffix,
     prefixIcon: icon == null ? null : Icon(icon, color: growthPurple),
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
     border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: growthPurple, width: 1.5),
+    ),
     enabledBorder: OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
       borderSide: const BorderSide(color: userLine),
     ),
   );
 
+  Widget supportButton() => IconButton(
+    tooltip: uf(context, 'Customer Support', 'Customer Support'),
+    onPressed: () => Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => GuestSupportPage(client: db, project: supabaseUrl),
+      ),
+    ),
+    icon: const Icon(Icons.support_agent, color: growthPurple),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final inlineSupport = MediaQuery.textScalerOf(context).scale(14) <= 18;
     return UserPageScaffold(
       identity: pendingEmail != null
           ? UserPageIdentity.verification
@@ -1489,7 +1501,7 @@ class _AuthScreenState extends State<AuthScreen> {
         child: Align(
           alignment: Alignment.topCenter,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 28),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
@@ -1507,12 +1519,19 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         ),
                       ),
+                      if (pendingEmail == null && !registering && inlineSupport)
+                        supportButton(),
                       AuthLanguagePicker(
                         value: Localizations.localeOf(context).languageCode,
                         onChanged: (value) => language.value = Locale(value),
                       ),
                     ],
                   ),
+                  if (pendingEmail == null && !registering && !inlineSupport)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: supportButton(),
+                    ),
                   if (widget.blockedNotice) ...[
                     const SizedBox(height: 18),
                     Text(
@@ -1523,75 +1542,20 @@ class _AuthScreenState extends State<AuthScreen> {
                   if (pendingEmail != null) ...[
                     const SizedBox(height: 18),
                     const Center(child: UserOrbitMark(size: 88)),
-                  ] else
-                    SizedBox(
-                      height: 42,
-                      child: registering
-                          ? null
-                          : Align(
-                              alignment: Alignment.centerRight,
-                              child: IconButton(
-                                tooltip: uf(
-                                  context,
-                                  'Customer Support',
-                                  'Customer Support',
-                                ),
-                                onPressed: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => GuestSupportPage(
-                                      client: db,
-                                      project: supabaseUrl,
-                                    ),
-                                  ),
-                                ),
-                                icon: const Icon(
-                                  Icons.support_agent,
-                                  color: growthPurple,
-                                ),
-                              ),
-                            ),
+                  ] else ...[
+                    const SizedBox(height: 16),
+                    UserAuthHero(
+                      title: tr(
+                        context,
+                        registering ? 'register' : 'authWelcome',
+                      ),
+                      subtitle: tr(
+                        context,
+                        registering ? 'authSignupDesc' : 'authWelcomeDesc',
+                      ),
                     ),
-                  if (pendingEmail == null)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                tr(
-                                  context,
-                                  registering ? 'register' : 'authWelcome',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 24,
-                                  height: 1.2,
-                                  fontWeight: FontWeight.w800,
-                                  color: growthInk,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                tr(
-                                  context,
-                                  registering
-                                      ? 'authSignupDesc'
-                                      : 'authWelcomeDesc',
-                                ),
-                                style: const TextStyle(
-                                  color: Color(0xff5f5d6c),
-                                  height: 1.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const UserOrbitMark(size: 72),
-                      ],
-                    )
-                  else ...[
+                  ],
+                  if (pendingEmail != null) ...[
                     Text(
                       tr(context, 'otpTitle'),
                       textAlign: TextAlign.center,
@@ -1612,7 +1576,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 34),
+                  SizedBox(height: pendingEmail == null ? 16 : 34),
                   if (pendingEmail != null) ...[
                     VerificationCodeField(controller: otp, enabled: !busy),
                     const SizedBox(height: 10),
@@ -1640,123 +1604,133 @@ class _AuthScreenState extends State<AuthScreen> {
                       child: Text(tr(context, 'changeEmail')),
                     ),
                   ] else ...[
-                    if (registering) ...[
-                      TextField(
-                        key: const Key('name'),
-                        controller: name,
-                        enabled: !busy,
-                        textCapitalization: TextCapitalization.words,
-                        autofillHints: const [AutofillHints.name],
-                        inputFormatters: [LengthLimitingTextInputFormatter(80)],
-                        decoration: fieldDecoration(
-                          tr(context, 'authName'),
-                          tr(context, 'authNameHint'),
-                          icon: Icons.person_outline,
+                    UserAuthFormPanel(
+                      children: [
+                        if (registering) ...[
+                          TextField(
+                            key: const Key('name'),
+                            controller: name,
+                            enabled: !busy,
+                            textCapitalization: TextCapitalization.words,
+                            autofillHints: const [AutofillHints.name],
+                            inputFormatters: [
+                              LengthLimitingTextInputFormatter(80),
+                            ],
+                            decoration: fieldDecoration(
+                              tr(context, 'authName'),
+                              tr(context, 'authNameHint'),
+                              icon: Icons.person_outline,
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                        ],
+                        TextField(
+                          key: const Key('email'),
+                          onTap: registering ? null : fillSavedLogin,
+                          controller: email,
+                          enabled: !busy,
+                          keyboardType: TextInputType.emailAddress,
+                          autofillHints: const [AutofillHints.email],
+                          decoration: fieldDecoration(
+                            tr(context, 'email'),
+                            tr(context, 'authEmailHint'),
+                            icon: Icons.mail_outline,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 22),
-                    ],
-                    TextField(
-                      key: const Key('email'),
-                      onTap: registering ? null : fillSavedLogin,
-                      controller: email,
-                      enabled: !busy,
-                      keyboardType: TextInputType.emailAddress,
-                      autofillHints: const [AutofillHints.email],
-                      decoration: fieldDecoration(
-                        tr(context, 'email'),
-                        tr(context, 'authEmailHint'),
-                        icon: Icons.mail_outline,
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    TextField(
-                      key: const Key('password'),
-                      controller: password,
-                      enabled: !busy,
-                      obscureText: !showPassword,
-                      autofillHints: [
-                        registering
-                            ? AutofillHints.newPassword
-                            : AutofillHints.password,
+                        const SizedBox(height: 14),
+                        TextField(
+                          key: const Key('password'),
+                          controller: password,
+                          enabled: !busy,
+                          obscureText: !showPassword,
+                          autofillHints: [
+                            registering
+                                ? AutofillHints.newPassword
+                                : AutofillHints.password,
+                          ],
+                          decoration: fieldDecoration(
+                            tr(context, 'password'),
+                            tr(
+                              context,
+                              registering
+                                  ? 'authNewPasswordHint'
+                                  : 'authPasswordHint',
+                            ),
+                            icon: Icons.lock_outline,
+                            suffix: IconButton(
+                              tooltip: tr(
+                                context,
+                                showPassword ? 'hidePassword' : 'showPassword',
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => setState(
+                                      () => showPassword = !showPassword,
+                                    ),
+                              icon: Icon(
+                                showPassword
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.visibility_outlined,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (registering)
+                          TextButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    password.text = generateStrongPassword();
+                                    setState(() => showPassword = true);
+                                  },
+                            icon: const Icon(Icons.password),
+                            label: Text(
+                              uf(
+                                context,
+                                'Generate strong password',
+                                'Strong password ഉണ്ടാക്കുക',
+                              ),
+                            ),
+                          ),
+                        if (!registering)
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              uf(
+                                context,
+                                'Save login securely on this device',
+                                'ഈ device-ൽ login സുരക്ഷിതമായി സൂക്ഷിക്കുക',
+                              ),
+                            ),
+                            value: saveLogin,
+                            onChanged: busy
+                                ? null
+                                : (value) => setState(
+                                    () => saveLogin = value ?? false,
+                                  ),
+                          ),
+                        if (!registering)
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: busy ? null : reset,
+                              child: Text(tr(context, 'forgot')),
+                            ),
+                          )
+                        else ...[
+                          const SizedBox(height: 8),
+                          Text(tr(context, 'weakPassword')),
+                          const SizedBox(height: 16),
+                        ],
+                        GrowthPrimaryButton(
+                          onPressed: busy || cooldown > 0 ? null : submit,
+                          label: tr(
+                            context,
+                            registering ? 'register' : 'login',
+                          ),
+                          icon: Icons.arrow_forward,
+                        ),
                       ],
-                      decoration: fieldDecoration(
-                        tr(context, 'password'),
-                        tr(
-                          context,
-                          registering
-                              ? 'authNewPasswordHint'
-                              : 'authPasswordHint',
-                        ),
-                        icon: Icons.lock_outline,
-                        suffix: IconButton(
-                          tooltip: tr(
-                            context,
-                            showPassword ? 'hidePassword' : 'showPassword',
-                          ),
-                          onPressed: busy
-                              ? null
-                              : () => setState(
-                                  () => showPassword = !showPassword,
-                                ),
-                          icon: Icon(
-                            showPassword
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (registering)
-                      TextButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () {
-                                password.text = generateStrongPassword();
-                                setState(() => showPassword = true);
-                              },
-                        icon: const Icon(Icons.password),
-                        label: Text(
-                          uf(
-                            context,
-                            'Generate strong password',
-                            'Strong password ഉണ്ടാക്കുക',
-                          ),
-                        ),
-                      ),
-                    if (!registering)
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          uf(
-                            context,
-                            'Save login securely on this device',
-                            'ഈ device-ൽ login സുരക്ഷിതമായി സൂക്ഷിക്കുക',
-                          ),
-                        ),
-                        value: saveLogin,
-                        onChanged: busy
-                            ? null
-                            : (value) =>
-                                  setState(() => saveLogin = value ?? false),
-                      ),
-                    if (!registering)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          onPressed: busy ? null : reset,
-                          child: Text(tr(context, 'forgot')),
-                        ),
-                      )
-                    else ...[
-                      const SizedBox(height: 8),
-                      Text(tr(context, 'weakPassword')),
-                      const SizedBox(height: 16),
-                    ],
-                    GrowthPrimaryButton(
-                      onPressed: busy || cooldown > 0 ? null : submit,
-                      label: tr(context, registering ? 'register' : 'login'),
-                      icon: Icons.arrow_forward,
                     ),
                     if (registering) ...[
                       const SizedBox(height: 12),
@@ -1844,10 +1818,6 @@ class _AuthScreenState extends State<AuthScreen> {
                         child: Text(tr(context, 'receivedOtp')),
                       ),
                   ],
-                  if (!registering &&
-                      pendingEmail == null &&
-                      socialLinks != null)
-                    OfficialSocialLinks(load: socialLinks!),
                   if (busy) const Center(child: CircularProgressIndicator()),
                 ],
               ),
@@ -4032,7 +4002,7 @@ class _TaskListState extends State<TaskList> {
   late Stream<List<Map<String, dynamic>>> controlsFeed,
       presenceFeed,
       claimsFeed;
-  Timer? campaignRefresh;
+  ModalRoute<dynamic>? taskRoute;
   final saved = <String>{};
   bool savedOnly = false, savedLoading = true, savedError = false;
   bool searchEnabled = false;
@@ -4163,29 +4133,47 @@ class _TaskListState extends State<TaskList> {
   }
 
   void configureCampaignFeed() {
-    campaignRefresh?.cancel();
+    final uid = widget.uid;
+    final category = widget.separatePage ? widget.initialType : null;
+    final focusId = widget.focusId;
     campaignFeed =
         widget.campaignsStream ??
-        db.from('campaigns').stream(primaryKey: ['id']);
-    if (widget.campaignsStream == null) {
-      // RLS makes a campaign readable after a minute without a database event.
-      campaignRefresh = Timer.periodic(const Duration(seconds: 10), (_) {
-        if (mounted &&
-            WidgetsBinding.instance.lifecycleState ==
-                AppLifecycleState.resumed) {
-          setState(
-            () =>
-                campaignFeed = db.from('campaigns').stream(primaryKey: ['id']),
-          );
-        }
-      });
-    }
+        pollTaskCampaigns(
+          isVisible: () =>
+              mounted &&
+              (taskRoute?.isCurrent ?? true) &&
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed &&
+              db.auth.currentUser?.id == uid,
+          load: () async {
+            var query = db.from('campaigns').select();
+            if (category != null) {
+              query = query
+                  .eq('type', category)
+                  .eq('status', 'active')
+                  .eq('paused', false)
+                  .neq('ownerId', uid);
+              if (focusId != null) query = query.eq('id', focusId);
+            }
+            return await query;
+          },
+        );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    taskRoute = ModalRoute.of(context);
   }
 
   @override
   void didUpdateWidget(covariant TaskList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.campaignsStream != widget.campaignsStream) {
+    if (oldWidget.campaignsStream != widget.campaignsStream ||
+        oldWidget.uid != widget.uid ||
+        oldWidget.initialType != widget.initialType ||
+        oldWidget.separatePage != widget.separatePage ||
+        oldWidget.focusId != widget.focusId) {
       configureCampaignFeed();
     }
     if (oldWidget.uid != widget.uid ||
@@ -4198,7 +4186,6 @@ class _TaskListState extends State<TaskList> {
 
   @override
   void dispose() {
-    campaignRefresh?.cancel();
     taskSearch.dispose();
     super.dispose();
   }
@@ -5253,17 +5240,6 @@ class _CampaignsState extends State<Campaigns> {
                 'Create your first campaign and reach more audience.',
                 'നിങ്ങളുടെ ആദ്യ campaign സൃഷ്ടിക്കുക.',
               ),
-              action: GrowthActionButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        CreateCampaign(initialType: widget.categoryType!),
-                  ),
-                ),
-                icon: Icons.add,
-                label: tr(context, 'create'),
-              ),
             ),
             Card(
               color: const Color(0xffe8dcfb),
@@ -5283,21 +5259,7 @@ class _CampaignsState extends State<Campaigns> {
                 trailing: const Icon(Icons.trending_up, color: growthPurple),
               ),
             ),
-          ] else
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        CreateCampaign(initialType: widget.categoryType!),
-                  ),
-                ),
-                icon: const Icon(Icons.add),
-                label: Text(tr(context, 'create')),
-              ),
-            ),
+          ],
           if (allDocs.any((doc) => doc['type'] == widget.categoryType)) ...[
             const SizedBox(height: 12),
             Text(userText(context, 'Status', 'സ്ഥിതി')),
