@@ -32,11 +32,84 @@ class WalletTransferPage extends StatefulWidget {
 
 class _WalletTransferPageState extends State<WalletTransferPage> {
   final form = GlobalKey<FormState>();
-  final wallet = TextEditingController(),
-      amount = TextEditingController(),
-      pin = TextEditingController();
+  final wallet = TextEditingController(), amount = TextEditingController();
   late final owner = widget.client.auth.currentUser!.id;
   String get storageKey => 'pending-wallet-transfer-$owner';
+  String get favoritesKey =>
+      'wallet-recipients-${widget.client.rest.url}-$owner';
+  List<String> savedWallets = [];
+  late Future<int?> available = loadAvailable();
+  bool editingSaved = false, authorizing = false;
+  static final walletNumberPattern = RegExp(r'^[1-9][0-9]{9}$');
+
+  Future<int?> loadAvailable() async {
+    if (!sameSession) return null;
+    try {
+      final row = await widget.client
+          .from('wallets')
+          .select('balance, held_balance')
+          .eq('id', owner)
+          .maybeSingle()
+          .timeout(const Duration(seconds: 15));
+      final balance = row?['balance'];
+      final held = row?['held_balance'];
+      if (sameSession &&
+          balance is int &&
+          held is int &&
+          held >= 0 &&
+          balance >= held) {
+        return balance - held;
+      }
+    } catch (_) {
+      // The payment RPC remains the authority when the balance is unavailable.
+    }
+    return null;
+  }
+
+  Future<void> toggleSavedWallet(String number) async {
+    if (editingSaved ||
+        busy ||
+        pending != null ||
+        !sameSession ||
+        !walletNumberPattern.hasMatch(number)) {
+      return;
+    }
+    final key = favoritesKey;
+    final next = List<String>.of(savedWallets);
+    if (!next.remove(number)) {
+      if (lookupState != 'found' || wallet.text != number) return;
+      if (next.length >= 20) {
+        showSaveMessage(
+          'Remove a saved wallet before adding another.',
+          'പുതിയത് ചേർക്കുന്നതിന് മുമ്പ് ഒരു saved wallet നീക്കുക.',
+        );
+        return;
+      }
+      next.add(number);
+    }
+    setState(() => editingSaved = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!sameSession) return;
+      if (!await prefs.setStringList(key, next)) {
+        throw StateError('Could not save wallets');
+      }
+      if (mounted && sameSession) setState(() => savedWallets = next);
+    } catch (_) {
+      if (mounted && sameSession) {
+        showSaveMessage(
+          'Could not update saved wallets.',
+          'Saved wallets മാറ്റാനായില്ല.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => editingSaved = false);
+    }
+  }
+
+  void showSaveMessage(String en, String ml) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(text(en, ml))));
   Map<String, dynamic>? pending;
   Timer? lookupTimer;
   String? recipientName, recipientId, error;
@@ -56,8 +129,18 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
     // Capture the owner before preferences can yield to a session change.
     final key = storageKey;
     try {
-      final saved = (await SharedPreferences.getInstance()).getString(key);
+      final preferences = await SharedPreferences.getInstance();
+      final saved = preferences.getString(key);
       if (!mounted || !sameSession) return;
+      final storedWallets = preferences.get(favoritesKey);
+      if (storedWallets is List) {
+        savedWallets = storedWallets
+            .whereType<String>()
+            .where(walletNumberPattern.hasMatch)
+            .toSet()
+            .take(20)
+            .toList();
+      }
       if (saved != null) {
         final value = Map<String, dynamic>.from(jsonDecode(saved) as Map);
         if (value['request'] is! String ||
@@ -90,7 +173,6 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
     lookupTimer?.cancel();
     wallet.dispose();
     amount.dispose();
-    pin.dispose();
     super.dispose();
   }
 
@@ -100,9 +182,7 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
     setState(() {
       recipientName = null;
       recipientId = null;
-      lookupState = RegExp(r'^[1-9][0-9]{9}$').hasMatch(value)
-          ? 'checking'
-          : 'idle';
+      lookupState = walletNumberPattern.hasMatch(value) ? 'checking' : 'idle';
     });
     if (lookupState == 'checking') {
       lookupTimer = Timer(
@@ -151,6 +231,7 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
 
   Future<void> send() async {
     if (busy ||
+        authorizing ||
         restoreFailed ||
         !sameSession ||
         !form.currentState!.validate()) {
@@ -160,31 +241,78 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
       return;
     }
     final displayName = recipientName ?? text('Recipient', 'സ്വീകരിക്കുന്നയാൾ');
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text(text('Confirm transfer', 'Transfer സ്ഥിരീകരിക്കുക')),
-        content: Text(
-          userTransferConfirmation(
-            context,
-            amount: amount.text,
-            name: displayName,
-            wallet: wallet.text,
+    final pinForm = GlobalKey<FormState>();
+    var pinInput = '';
+    String? submittedPin;
+    setState(() => authorizing = true);
+    try {
+      submittedPin = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+          scrollable: true,
+          title: Text(text('Security PIN', 'Security PIN')),
+          content: Form(
+            key: pinForm,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  userTransferConfirmation(
+                    context,
+                    amount: amount.text,
+                    name: displayName,
+                    wallet: wallet.text,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  autofocus: true,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(4),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: text(
+                      'Enter your 4-digit PIN',
+                      '4 അക്ക PIN നൽകുക',
+                    ),
+                    prefixIcon: const Icon(Icons.lock_outline),
+                  ),
+                  onChanged: (value) => pinInput = value,
+                  validator: (v) => RegExp(r'^\d{4}$').hasMatch(v ?? '')
+                      ? null
+                      : text('Enter your 4-digit PIN', '4 അക്ക PIN നൽകുക'),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(text('Cancel', 'റദ്ദാക്കുക')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (pinForm.currentState!.validate()) {
+                  Navigator.pop(c, pinInput);
+                }
+              },
+              child: Text(text('Confirm', 'സ്ഥിരീകരിക്കുക')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: Text(text('Cancel', 'റദ്ദാക്കുക')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: Text(text('Confirm', 'സ്ഥിരീകരിക്കുക')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted || !sameSession) return;
+      );
+    } finally {
+      pinInput = '';
+      if (mounted) setState(() => authorizing = false);
+    }
+    final confirmedPin = submittedPin;
+    if (confirmedPin == null || !mounted || !sameSession) return;
     setState(() {
       busy = true;
       error = null;
@@ -206,20 +334,18 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
       saved = true;
       if (!sameSession || !mounted) return;
       final request = Map<String, dynamic>.from(pending!);
-      final submittedPin = pin.text;
-      pin.clear();
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
           builder: (_) => _PaymentProcessingPage(
             isMalayalam: Localizations.localeOf(context).languageCode == 'ml',
-            run: () => performPayment(request, submittedPin, prefs),
+            run: () => performPayment(request, confirmedPin, prefs),
           ),
         ),
       );
+      if (mounted && sameSession) setState(() => available = loadAvailable());
     } catch (_) {
       if (!wasPending && !saved) pending = null;
-      pin.clear();
       if (mounted) {
         setState(
           () => error = text(
@@ -366,6 +492,47 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
                               'ശരിയായ 10 അക്ക നമ്പർ നൽകുക',
                             ),
                     ),
+                    if (savedWallets.isNotEmpty && pending == null)
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final number in savedWallets)
+                            InputChip(
+                              label: Text(number),
+                              onPressed: busy || editingSaved
+                                  ? null
+                                  : () {
+                                      wallet.text = number;
+                                      walletChanged(number);
+                                    },
+                              deleteButtonTooltipMessage: text(
+                                'Remove saved wallet',
+                                'Saved wallet നീക്കുക',
+                              ),
+                              onDeleted: busy || editingSaved
+                                  ? null
+                                  : () => toggleSavedWallet(number),
+                            ),
+                        ],
+                      ),
+                    if (lookupState == 'found' &&
+                        pending == null &&
+                        !savedWallets.contains(wallet.text))
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          onPressed: busy || editingSaved
+                              ? null
+                              : () => toggleSavedWallet(wallet.text),
+                          icon: const Icon(Icons.bookmark_add_outlined),
+                          label: Text(
+                            text(
+                              'Save wallet number',
+                              'Wallet നമ്പർ save ചെയ്യുക',
+                            ),
+                          ),
+                        ),
+                      ),
                     if (lookupState == 'checking')
                       Padding(
                         padding: const EdgeInsets.only(top: 10),
@@ -419,6 +586,30 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
                         LengthLimitingTextInputFormatter(10),
                       ],
                       decoration: InputDecoration(
+                        helper: FutureBuilder<int?>(
+                          future: available,
+                          builder: (context, snapshot) {
+                            final value = sameSession ? snapshot.data : null;
+                            final label = text(
+                              'Available coins',
+                              'ലഭ്യമായ കോയിനുകൾ',
+                            );
+                            return Text(
+                              value != null
+                                  ? '$label: $value'
+                                  : snapshot.connectionState ==
+                                        ConnectionState.done
+                                  ? text(
+                                      'Available coins could not be loaded',
+                                      'ലഭ്യമായ കോയിനുകൾ നേടാനായില്ല',
+                                    )
+                                  : text(
+                                      'Checking available coins…',
+                                      'ലഭ്യമായ കോയിനുകൾ പരിശോധിക്കുന്നു…',
+                                    ),
+                            );
+                          },
+                        ),
                         labelText: text('Coins', 'Coins'),
                         prefixIcon: const Icon(Icons.toll),
                       ),
@@ -431,26 +622,6 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
                                 'ശരിയായ coin എണ്ണം നൽകുക',
                               );
                       },
-                    ),
-                    const SizedBox(height: 16),
-                    TextFormField(
-                      controller: pin,
-                      enabled: !busy,
-                      obscureText: true,
-                      enableSuggestions: false,
-                      autocorrect: false,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(4),
-                      ],
-                      decoration: InputDecoration(
-                        labelText: text('Security PIN', 'Security PIN'),
-                        prefixIcon: const Icon(Icons.lock_outline),
-                      ),
-                      validator: (v) => RegExp(r'^\d{4}$').hasMatch(v ?? '')
-                          ? null
-                          : text('Enter your 4-digit PIN', '4 അക്ക PIN നൽകുക'),
                     ),
                     if (pending != null)
                       Padding(
@@ -474,6 +645,7 @@ class _WalletTransferPageState extends State<WalletTransferPage> {
                     FilledButton.icon(
                       onPressed:
                           busy ||
+                              authorizing ||
                               restoreFailed ||
                               (pending == null && lookupState != 'found')
                           ? null

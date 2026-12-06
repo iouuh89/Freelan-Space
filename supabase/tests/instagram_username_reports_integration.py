@@ -79,14 +79,18 @@ class InstagramUsernameReports(unittest.TestCase):
         self.assertEqual(json.loads(sql(statuses, REPORTER))[0]['status'], 'approved')
         self.assertEqual(json.loads(sql(statuses, OWNER)), [])
         handles = 'select username from public.instagram_accounts order by username'
-        self.assertEqual(sql("select count(*) from public.instagram_accounts", OWNER), '2')
+        self.assertEqual(sql(handles, OWNER), 'OtherHandle')
+        self.assertEqual(sql("select count(*) from public.instagram_accounts where lower(username)='example'", role=None), '0')
         sql(claim, VIEWER, fails=True)
+        sql(claim, OWNER, fails=True)
         sql(claim, REPORTER)
         self.assertEqual(sql(handles, REPORTER), 'EXAMPLE')
         self.assertEqual(sql(handles, OWNER), 'OtherHandle')
         self.assertEqual(json.loads(sql(statuses, REPORTER))[0]['status'], 'claimed')
         sql(claim, REPORTER, fails=True)
         sql(claim, OWNER, fails=True)
+        sql(f"insert into public.instagram_accounts(user_id,username) values ('{OWNER}','example')",
+            role=None, fails=True)
 
 
 if __name__ == '__main__':
