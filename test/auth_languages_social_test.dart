@@ -156,24 +156,21 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets('sign-in shows official links and sign-up hides them', (
+  testWidgets('sign-in and signup do not show the official links section', (
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: AuthScreen(
-          actions: FakeActions(),
-          socialLinks: () async => [
-            {'platform': 'youtube', 'url': 'https://youtube.com/@freelan'},
-          ],
-        ),
-      ),
+      MaterialApp(home: AuthScreen(actions: FakeActions())),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('YouTube'));
-    expect(find.text('YouTube'), findsOneWidget);
+    expect(find.byType(OfficialSocialLinks), findsNothing);
+    expect(find.text('Freelan Space · Official'), findsNothing);
+    expect(find.text('New here? Create account'), findsOneWidget);
+    await tester.ensureVisible(find.text('New here? Create account'));
     await tester.tap(find.text('New here? Create account'));
     await tester.pumpAndSettle();
-    expect(find.text('YouTube'), findsNothing);
+    expect(find.byType(OfficialSocialLinks), findsNothing);
+    expect(find.text('Freelan Space · Official'), findsNothing);
+    expect(find.text('Create account'), findsWidgets);
   });
 }

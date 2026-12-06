@@ -42,7 +42,13 @@ Use the Session settings clock button in the bottom right. Choose manual sign-ou
 
 ## Official social links
 
-After `20261118130000_random_references_social.sql` is applied, open **Official social links** in the Windows admin sidebar. An editor with an MFA-verified session can save or clear each official Instagram, Facebook, YouTube and X profile URL. Only HTTPS URLs on the corresponding platform's approved domains are accepted. Changes are audited. Configured links are publicly readable so signed-out users can open them from the updated user app's sign-in screen; an unset platform is hidden. No profile URLs are prefilled.
+After `20261118130000_random_references_social.sql` is applied, open **Official social links** in the Windows admin sidebar. An editor with an MFA-verified session can save or clear each official Instagram, Facebook, YouTube and X profile URL. Only HTTPS URLs on the corresponding platform's approved domains are accepted. Changes are audited. <!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c06955b4e2ed011c52d8cb1066db0e7cf6c6cd89f7f9fafe6313b8016eee34b3 -->
+
+Configured links remain publicly readable. The sign-in screen no longer shows the official social links section. No profile URLs are prefilled.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated:v1 -->
 
