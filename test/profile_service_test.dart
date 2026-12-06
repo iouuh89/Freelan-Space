@@ -76,6 +76,10 @@ void main() {
             request.response.write(
               jsonEncode({'code': 'invite', 'count': 3, 'joined': false}),
             );
+          case '/rest/v1/rpc/profile_engagement_counts':
+            request.response.write(
+              jsonEncode({'follow': 10, 'comment': 2, 'like': 3, 'share': 4}),
+            );
           case '/rest/v1/rpc/release_pin_is_set':
             request.response.write('true');
           case '/rest/v1/rpc/set_release_pin':
@@ -92,6 +96,12 @@ void main() {
       final api = SupabaseProfileGateway(client);
       try {
         final info = await api.load('user-id');
+        expect(await api.engagement(), {
+          'follow': 10,
+          'comment': 2,
+          'like': 3,
+          'share': 4,
+        });
         expect(info.usernames, ['first', 'second']);
         expect(info.referralCode, 'invite');
         expect(info.referralCount, 3);

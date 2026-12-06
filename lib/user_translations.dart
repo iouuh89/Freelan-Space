@@ -194,6 +194,9 @@ const Map<String, Map<String, String>> userTranslations = {
     "Complete installation in the Android installer.":
         "एंड्रायड इंस्टॉलर में पूरी तरह से इंस्टॉल करें।",
     "Complete the action, enter your Instagram username and provide the relevant screenshot. The campaign owner or an administrator reviews it.": "कार्य पूरा करें, अपना Instagram उपयोगकर्ता नाम दर्ज करें और संबंधित स्क्रीनशॉट दें। अभियान का मालिक या प्रशासक इसकी समीक्षा करेगा।",
+    "Approved tasks": "स्वीकृत कार्य",
+    "Could not load task counts. Retry":
+        "कार्य की संख्या लोड नहीं हुई। फिर कोशिश करें",
     "Completed": "पूरा किया गया।",
     "Confirm": "पुष्टि करें",
     "Confirm PIN": "पिन की पुष्टि करें",
@@ -825,6 +828,9 @@ const Map<String, Map<String, String>> userTranslations = {
     "Complete installation in the Android installer.":
         "ஆண்ட்ராய்டு இன்ஸ்டாலரில் முழுமையான நிறுவல்.",
     "Complete the action, enter your Instagram username and provide the relevant screenshot. The campaign owner or an administrator reviews it.": "செயலை முடித்து, உங்கள் Instagram பயனர்பெயரையும் பொருத்தமான ஸ்கிரீன்ஷாட்டையும் வழங்கவும். பிரச்சார உரிமையாளர் அல்லது நிர்வாகி அதை மதிப்பாய்வு செய்வார்.",
+    "Approved tasks": "அங்கீகரிக்கப்பட்ட பணிகள்",
+    "Could not load task counts. Retry":
+        "பணி எண்ணிக்கையை ஏற்ற முடியவில்லை. மீண்டும் முயலவும்",
     "Completed": "நிறைவு செய்யப்பட்டது.",
     "Confirm": "உறுதிப்படுத்தவும்",
     "Confirm PIN": "பின் எண்ணை உறுதிப்படுத்தவும்",
@@ -1456,6 +1462,8 @@ const Map<String, Map<String, String>> userTranslations = {
     "Complete installation in the Android installer.":
         "التثبيت الكامل في مثبت Android.",
     "Complete the action, enter your Instagram username and provide the relevant screenshot. The campaign owner or an administrator reviews it.": "أكمل الإجراء وأدخل اسم مستخدم Instagram وقدم لقطة الشاشة المناسبة. يراجعها مالك الحملة أو أحد المسؤولين.",
+    "Approved tasks": "المهام المعتمدة",
+    "Could not load task counts. Retry": "تعذر تحميل عدد المهام. حاول مجددًا",
     "Completed": "أُنجز",
     "Confirm": "تأكيد",
     "Confirm PIN": "تأكيد PIN",

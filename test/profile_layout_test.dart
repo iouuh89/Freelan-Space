@@ -11,6 +11,14 @@ class FakeProfileGateway
   final usernames = <String>['first'];
   int referralCount = 2;
   bool joined = false, signedOut = false, failLoad = false, pinSet = false;
+  bool failEngagement = false;
+  int engagementLoads = 0;
+  Map<String, int> counts = {
+    'follow': 12,
+    'comment': 3,
+    'like': 45,
+    'share': 6,
+  };
   String? downloadUrl = 'https://updates.example.test/releases/app.apk';
   bool failDownload = false;
   @override
@@ -23,6 +31,13 @@ class FakeProfileGateway
       referralJoined: joined,
       pinSet: pinSet,
     );
+  }
+
+  @override
+  Future<Map<String, int>> engagement() async {
+    engagementLoads++;
+    if (failEngagement) throw StateError('offline');
+    return Map.of(counts);
   }
 
   @override
@@ -113,6 +128,58 @@ Future<void> showProfile(
 }
 
 void main() {
+  testWidgets('approved activity counts load and can be retried', (
+    tester,
+  ) async {
+    final gateway = FakeProfileGateway()..failEngagement = true;
+    await showProfile(tester, gateway);
+    expect(find.text('Could not load task counts. Retry'), findsOneWidget);
+    expect(find.text('42'), findsOneWidget);
+    gateway.failEngagement = false;
+    await tester.tap(find.text('Could not load task counts. Retry'));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const Key('profile_engagement_stats'));
+    expect(
+      find.descendant(of: card, matching: find.text('Approved tasks')),
+      findsOneWidget,
+    );
+    for (final value in [
+      '12',
+      '3',
+      '45',
+      '6',
+      'Follow',
+      'Comment',
+      'Like',
+      'Share',
+    ]) {
+      expect(
+        find.descendant(of: card, matching: find.text(value)),
+        findsOneWidget,
+      );
+    }
+  });
+
+  testWidgets('activity counts refresh when returning to profile', (
+    tester,
+  ) async {
+    final gateway = FakeProfileGateway();
+    Widget page(bool active) => MaterialApp(
+      home: Scaffold(
+        body: Profile(user: user, gateway: gateway, active: active),
+      ),
+    );
+    await tester.pumpWidget(page(true));
+    await tester.pumpAndSettle();
+    expect(gateway.engagementLoads, 1);
+    await tester.pumpWidget(page(false));
+    gateway.counts['follow'] = 13;
+    await tester.pumpWidget(page(true));
+    await tester.pumpAndSettle();
+    expect(gateway.engagementLoads, 2);
+    expect(find.text('13'), findsOneWidget);
+  });
+
   testWidgets('badge appears only for the approved current name', (
     tester,
   ) async {
@@ -180,7 +247,12 @@ void main() {
   ) async {
     final gateway = FakeProfileGateway()..referralCount = 0;
     await showProfile(tester, gateway);
-    await tester.ensureVisible(find.text('Campaign Limits'));
+    await tester.scrollUntilVisible(find.text('Campaign Limits'), 180);
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Campaign Limits')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Campaign Limits'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byKey(const Key('campaign_limits_invite')));
@@ -504,7 +576,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text(words['profile']![1]), findsOneWidget);
-    await tester.ensureVisible(find.text(words['releasePin']![1]));
+    await tester.scrollUntilVisible(find.text(words['releasePin']![1]), 180);
     expect(tester.takeException(), isNull);
   });
   testWidgets('manual entry requires confirmation and has one add button', (

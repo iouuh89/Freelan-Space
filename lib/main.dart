@@ -2943,6 +2943,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ...mainTabs,
       Profile(
         user: widget.user,
+        active: selected == 3,
         onNotifications: openNotifications,
         notifications: notifications,
       ),
@@ -6005,8 +6006,10 @@ class Profile extends StatelessWidget {
     this.authorizeChange,
     this.onNotifications,
     this.notifications,
+    this.active = true,
   });
   final User user;
+  final bool active;
   final ProfileGateway? gateway;
   final Future<bool> Function()? authorizeChange;
   final VoidCallback? onNotifications;
@@ -6015,6 +6018,7 @@ class Profile extends StatelessWidget {
   Widget build(BuildContext context) => ProfileFeatures(
     user: user,
     gateway: gateway,
+    active: active,
     authorizeChange: authorizeChange,
     onNotifications: onNotifications,
     notifications: notifications,
@@ -6595,6 +6599,7 @@ class ProfileInfo {
 
 abstract class ProfileGateway {
   Future<ProfileInfo> load(String uid);
+  Future<Map<String, int>> engagement();
   Stream<int?> balance(String uid);
   Stream<List<Map<String, dynamic>>> history(String uid);
   Future<void> addAccount(String username);
@@ -6666,6 +6671,17 @@ class SupabaseProfileGateway
     );
   }
 
+  @override
+  Future<Map<String, int>> engagement() async {
+    final result = Map<String, dynamic>.from(
+      await client.rpc('profile_engagement_counts') as Map,
+    );
+    return {
+      for (final type in ['follow', 'comment', 'like', 'share'])
+        type: result[type] as int,
+    };
+  }
+
   Future<Uint8List?> _loadProfilePhoto() async {
     try {
       final value = await client.rpc('profile_photo');
@@ -6735,8 +6751,10 @@ class ProfileFeatures extends StatefulWidget {
     this.authorizeChange,
     this.onNotifications,
     this.notifications,
+    this.active = true,
   });
   final User user;
+  final bool active;
   final ProfileGateway? gateway;
   final Future<bool> Function()? authorizeChange;
   final VoidCallback? onNotifications;
@@ -6750,11 +6768,20 @@ class _ProfileFeaturesState extends State<ProfileFeatures> {
       widget.gateway ?? SupabaseProfileGateway(db);
   late final Stream<int?> balance = gateway.balance(widget.user.id);
   late Future<ProfileInfo> data = gateway.load(widget.user.id);
+  late Future<Map<String, int>> engagement = gateway.engagement();
   Map? verification;
   @override
   void initState() {
     super.initState();
     loadVerification();
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileFeatures oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      engagement = gateway.engagement();
+    }
   }
 
   Future<void> loadVerification() async {
@@ -6783,6 +6810,7 @@ class _ProfileFeaturesState extends State<ProfileFeatures> {
 
   void reload() => setState(() {
     data = gateway.load(widget.user.id);
+    engagement = gateway.engagement();
     loadVerification();
   });
   Future<void> openDetails(
@@ -6836,62 +6864,74 @@ class _ProfileFeaturesState extends State<ProfileFeatures> {
     future: data,
     builder: (context, details) => StreamBuilder<int?>(
       stream: balance,
-      builder: (context, wallet) => ProfileLayout(
-        user: widget.user,
-        info: details.data,
-        balance: wallet.data,
-        loading: details.connectionState != ConnectionState.done,
-        error: details.hasError,
-        onRetry: reload,
-        verification: verification,
-        onVerification: widget.gateway == null ? openVerification : null,
-        onPersonalInfo: !details.hasData
-            ? null
-            : () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => PersonalInformationPage(
-                      user: widget.user,
-                      publicId: details.data?.publicUserId,
-                      nameLocked:
-                          verification?['status'] == 'approved' ||
-                          verification?['seconds_remaining'] != null,
-                      authorizeChange:
-                          widget.authorizeChange ??
-                          () => confirmSecurityPin(context),
-                      gateway: SupabasePersonalInformationGateway(
-                        db,
-                        () => SupabaseClient(
-                          supabaseUrl,
-                          supabaseKey,
-                          httpClient: secureHttpClient,
-                          realtimeClientOptions: RealtimeClientOptions(
-                            transport: secureRealtimeTransport,
-                          ),
-                          authOptions: const AuthClientOptions(
-                            autoRefreshToken: false,
-                            authFlowType: AuthFlowType.implicit,
+      builder: (context, wallet) => FutureBuilder<Map<String, int>>(
+        future: engagement,
+        builder: (context, activity) => ProfileLayout(
+          engagement:
+              activity.connectionState == ConnectionState.done &&
+                  !activity.hasError
+              ? activity.data
+              : null,
+          engagementError: activity.hasError,
+          onRetryEngagement: () => setState(() {
+            engagement = gateway.engagement();
+          }),
+          user: widget.user,
+          info: details.data,
+          balance: wallet.data,
+          loading: details.connectionState != ConnectionState.done,
+          error: details.hasError,
+          onRetry: reload,
+          verification: verification,
+          onVerification: widget.gateway == null ? openVerification : null,
+          onPersonalInfo: !details.hasData
+              ? null
+              : () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => PersonalInformationPage(
+                        user: widget.user,
+                        publicId: details.data?.publicUserId,
+                        nameLocked:
+                            verification?['status'] == 'approved' ||
+                            verification?['seconds_remaining'] != null,
+                        authorizeChange:
+                            widget.authorizeChange ??
+                            () => confirmSecurityPin(context),
+                        gateway: SupabasePersonalInformationGateway(
+                          db,
+                          () => SupabaseClient(
+                            supabaseUrl,
+                            supabaseKey,
+                            httpClient: secureHttpClient,
+                            realtimeClientOptions: RealtimeClientOptions(
+                              transport: secureRealtimeTransport,
+                            ),
+                            authOptions: const AuthClientOptions(
+                              autoRefreshToken: false,
+                              authFlowType: AuthFlowType.implicit,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                );
-                if (mounted) reload();
-              },
-        loadCampaignPlan: gateway is CampaignPlanGateway
-            ? (gateway as CampaignPlanGateway).loadCampaignPlan
-            : () => Future.error(StateError('Campaign limits unavailable')),
-        onAccounts: () => openDetails(true),
-        onReferrals: () => openDetails(false),
-        onCampaignReferrals: () =>
-            openDetails(false, referralSection: ReferralSection.code),
-        onPin: details.hasData ? () => openPin(details.data!.pinSet) : null,
-        onSignOut: signOut,
-        onLanguage: toggleLanguage,
-        onNotifications: widget.onNotifications,
-        notifications: widget.notifications,
+                  );
+                  if (mounted) reload();
+                },
+          loadCampaignPlan: gateway is CampaignPlanGateway
+              ? (gateway as CampaignPlanGateway).loadCampaignPlan
+              : () => Future.error(StateError('Campaign limits unavailable')),
+          onAccounts: () => openDetails(true),
+          onReferrals: () => openDetails(false),
+          onCampaignReferrals: () =>
+              openDetails(false, referralSection: ReferralSection.code),
+          onPin: details.hasData ? () => openPin(details.data!.pinSet) : null,
+          onSignOut: signOut,
+          onLanguage: toggleLanguage,
+          onNotifications: widget.onNotifications,
+          notifications: widget.notifications,
+        ),
       ),
     ),
   );
@@ -6918,7 +6958,13 @@ class ProfileLayout extends StatelessWidget {
     this.onCampaignReferrals,
     this.verification,
     this.onVerification,
+    this.engagement,
+    this.engagementError = false,
+    this.onRetryEngagement,
   });
+  final Map<String, int>? engagement;
+  final bool engagementError;
+  final VoidCallback? onRetryEngagement;
   final Map? verification;
   final VoidCallback? onVerification;
   final Future<CampaignPlan> Function()? loadCampaignPlan;
@@ -7112,6 +7158,91 @@ class ProfileLayout extends StatelessWidget {
                             label: tr(context, 'profileReferrals'),
                             icon: Icons.share,
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const Key('profile_engagement_stats'),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 16,
+                        horizontal: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0xffe9e2f2)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            uf(
+                              context,
+                              'Approved tasks',
+                              'അംഗീകരിച്ച ടാസ്‌ക്കുകൾ',
+                            ),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: userMuted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final type in [
+                                'follow',
+                                'comment',
+                                'like',
+                                'share',
+                              ]) ...[
+                                if (type != 'follow')
+                                  Container(
+                                    width: 1,
+                                    height: 34,
+                                    color: const Color(0xfff0eff4),
+                                  ),
+                                ProfileStat(
+                                  value: engagement?[type]?.toString() ?? '—',
+                                  label: uf(
+                                    context,
+                                    switch (type) {
+                                      'follow' => 'Follow',
+                                      'comment' => 'Comment',
+                                      'like' => 'Like',
+                                      _ => 'Share',
+                                    },
+                                    switch (type) {
+                                      'follow' => 'Follow',
+                                      'comment' => 'Comment',
+                                      'like' => 'Like',
+                                      _ => 'Share',
+                                    },
+                                  ),
+                                  icon: switch (type) {
+                                    'follow' => Icons.person_add_alt_1,
+                                    'comment' => Icons.chat_bubble_outline,
+                                    'like' => Icons.favorite_border,
+                                    _ => Icons.share,
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                          if (engagementError)
+                            TextButton(
+                              onPressed: onRetryEngagement,
+                              child: Text(
+                                uf(
+                                  context,
+                                  'Could not load task counts. Retry',
+                                  'ടാസ്‌ക് എണ്ണം ലഭ്യമായില്ല. വീണ്ടും ശ്രമിക്കുക',
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),

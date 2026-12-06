@@ -135,6 +135,12 @@ void main() {
                 user: user,
                 info: info,
                 balance: 2147483647,
+                engagement: const {
+                  'follow': 123456,
+                  'comment': 1,
+                  'like': 2,
+                  'share': 3,
+                },
                 loading: false,
                 error: false,
                 onRetry: () {},
