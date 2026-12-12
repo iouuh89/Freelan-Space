@@ -12,7 +12,18 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'support_page.dart';
 
 String op(BuildContext c, String en, String ml) => supportText(c, en, ml);
-Future<bool> verifyAdminMfa(BuildContext context, SupabaseClient client) async {
+Future<bool> verifyAdminMfa(
+  BuildContext context,
+  SupabaseClient client, {
+  bool force = false,
+}) async {
+  if (!force) {
+    try {
+      if (await client.rpc('admin_mfa_required') == false) return true;
+    } catch (_) {
+      // Older servers and network errors must retain the existing MFA check.
+    }
+  }
   final factors = await client.auth.mfa.listFactors();
   final available = [...factors.totp, ...factors.phone];
   if (available.isEmpty) {
@@ -165,12 +176,14 @@ class _AdminOperationsPageState extends State<AdminOperationsPage> {
   String metric = 'registrations';
   late Future<List<dynamic>> data;
   bool busy = false;
+  late Future<bool> mfaRequired;
   final noteId = TextEditingController();
   String noteType = 'user';
   @override
   void initState() {
     super.initState();
     page = widget.initialPage;
+    mfaRequired = page == 'security' ? loadMfaRequired() : Future.value(true);
     load();
   }
 
@@ -233,11 +246,71 @@ class _AdminOperationsPageState extends State<AdminOperationsPage> {
     }
   }
 
-  void refresh() => setState(load);
+  Future<bool> loadMfaRequired() async =>
+      await widget.client.rpc('admin_mfa_required') as bool;
+
+  void refresh() => setState(() {
+    load();
+    if (page == 'security') mfaRequired = loadMfaRequired();
+  });
   void select(String value) => setState(() {
     page = value;
+    if (page == 'security') mfaRequired = loadMfaRequired();
     load();
   });
+
+  Future<void> setMfaRequired(bool required) async {
+    if (busy) return;
+    if (!await confirm(
+      required
+          ? op(
+              context,
+              'Turn on MFA for your admin account?',
+              'നിങ്ങളുടെ admin account-ന് MFA ഓണാക്കണോ?',
+            )
+          : op(
+              context,
+              'Turn off MFA for your admin account?',
+              'നിങ്ങളുടെ admin account-ന് MFA ഓഫാക്കണോ?',
+            ),
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => busy = true);
+    try {
+      if (!await verifyAdminMfa(context, widget.client, force: true)) return;
+      await widget.client.rpc(
+        'admin_set_mfa_required',
+        params: {'p_required': required},
+      );
+      if (mounted) {
+        setState(() {
+          mfaRequired = loadMfaRequired();
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          mfaRequired = loadMfaRequired();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              op(
+                context,
+                'Unable to update MFA. Verify your code and try again.',
+                'MFA മാറ്റാനായില്ല. Code പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> call(String rpc, Map<String, dynamic> params) async {
     if (busy) return;
     setState(() => busy = true);
@@ -688,11 +761,54 @@ class _AdminOperationsPageState extends State<AdminOperationsPage> {
                       Text(
                         op(
                           context,
-                          'Enroll an authenticator to require a code for administrator access.',
-                          'Admin access-ന് code ആവശ്യമായി വരാൻ authenticator ചേർക്കുക.',
+                          'Manage MFA for your administrator account.',
+                          'നിങ്ങളുടെ admin account-ന്റെ MFA നിയന്ത്രിക്കുക.',
                         ),
                       ),
                       const SizedBox(height: 12),
+                      FutureBuilder<bool>(
+                        future: mfaRequired,
+                        builder: (context, snapshot) {
+                          if (snapshot.connectionState !=
+                              ConnectionState.done) {
+                            return const LinearProgressIndicator();
+                          }
+                          if (snapshot.hasError) {
+                            return TextButton(
+                              onPressed: busy ? null : refresh,
+                              child: Text(
+                                op(
+                                  context,
+                                  'Unable to load MFA setting. Retry',
+                                  'MFA setting ലഭ്യമായില്ല. വീണ്ടും ശ്രമിക്കുക',
+                                ),
+                              ),
+                            );
+                          }
+                          if (!snapshot.hasData) {
+                            return const LinearProgressIndicator();
+                          }
+                          return SwitchListTile(
+                            key: const Key('admin_mfa_required'),
+                            value: snapshot.data!,
+                            onChanged: busy ? null : setMfaRequired,
+                            title: Text(
+                              op(
+                                context,
+                                'Require MFA for my admin access',
+                                'എന്റെ admin access-ന് MFA ആവശ്യമാണ്',
+                              ),
+                            ),
+                            subtitle: Text(
+                              op(
+                                context,
+                                'Changing this setting requires an authenticator code.',
+                                'Setting മാറ്റാൻ authenticator code ആവശ്യമാണ്.',
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                       FilledButton(
                         onPressed: busy ? null : enroll,
                         child: Text(
