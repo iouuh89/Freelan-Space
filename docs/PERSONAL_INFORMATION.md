@@ -8,7 +8,15 @@ The Profile menu opens a page with the authenticated account name, email, eight-
 
 <!-- coderabbit-ai-generated-section:v1:f184546239ad9ab6a87a989f3943a177b797346f745c8ad23263ef2b2b25045f -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d595ccda2e4aeeae207d404c9a627a00fe0d87f63a4d2cc1750d6d300e1807ca -->
+
 The profile page reads only the account’s own photo. Photos are limited to static JPEG/PNG up to 5 MB and 4096 pixels per dimension and are removed with the account. With `20261204120000_campaign_owner_avatar.sql` applied, eligible signed-in members can see the campaign owner’s photo on published, active Earn task cards. The task endpoint is scoped by campaign ID and excludes paused, unpublished, completed, and cancelled campaigns and blocked owners. It returns only image data with file metadata stripped; the owner’s original upload and its existing private endpoint are unchanged.
+
+The campaign owner photo migration was applied to Supabase project `stpxbshwdiupigymakfy` on 2026-12-12 and recorded as version `20261212105624`; its hosted version differs from the local filename. Check migration history before applying it again.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 --> <!-- coderabbit-ai-generated:v1 -->
 
